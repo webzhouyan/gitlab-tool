@@ -1,0 +1,453 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Copy, Plus, RefreshCw, Tag, Trash2 } from 'lucide-react'
+import { toast } from '@/lib/toast'
+import { PageHeader } from '@/components/PageHeader'
+import { EmptyState } from '@/components/EmptyState'
+import { BranchCombobox } from '@/components/BranchCombobox'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  useAppStore,
+  useCurrentInstance,
+  useCurrentProject,
+  useCurrentToken
+} from '@/store/useAppStore'
+import type { BatchDeleteResultDto, TagDto } from '@shared/types'
+import { copyText, formatTime, shortHash } from '@/lib/utils'
+
+export function TagsPage(): React.JSX.Element {
+  const currentInstance = useCurrentInstance()
+  const currentToken = useCurrentToken()
+  const project = useCurrentProject()
+  const setPage = useAppStore((state) => state.setPage)
+
+  const [tags, setTags] = useState<TagDto[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [form, setForm] = useState({ tagName: '', ref: '' })
+  const [creating, setCreating] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<TagDto | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchResult, setBatchResult] = useState<BatchDeleteResultDto | null>(null)
+
+  const loadTags = async (): Promise<void> => {
+    if (!currentInstance || !currentToken || !project) return
+    setLoading(true)
+    setError(null)
+    const result = await window.api.gitlab.listTags(currentInstance, currentToken.token, project)
+    if (result.ok) {
+      setTags(result.data)
+      setSelected(new Set())
+    } else {
+      setTags([])
+      setError(result.message)
+    }
+    setLoading(false)
+  }
+
+  useEffect(() => {
+    setTags([])
+    setSelected(new Set())
+    if (project && currentToken) {
+      void loadTags()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, currentToken?.id])
+
+  const filtered = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    if (!keyword) return tags
+    return tags.filter((tag) => tag.name.toLowerCase().includes(keyword))
+  }, [tags, query])
+
+  if (!project || !currentInstance) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <PageHeader title="Tag 管理" />
+        <EmptyState
+          icon={<Tag />}
+          title="请先选择仓库"
+          description="在顶部上下文栏选择实例、Token 与仓库后，即可查看和管理远程 Tag。"
+          actionLabel="前往仓库管理"
+          onAction={() => setPage('projects')}
+        />
+      </div>
+    )
+  }
+
+  if (!currentToken) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <PageHeader title="Tag 管理" description={project.projectPath} />
+        <EmptyState
+          icon={<Tag />}
+          title="请先选择 Token"
+          description="Tag 操作需要通过 Token 调用 GitLab API。"
+          actionLabel="前往 Token 管理"
+          onAction={() => setPage('tokens')}
+        />
+      </div>
+    )
+  }
+
+  const allSelected = filtered.length > 0 && filtered.every((tag) => selected.has(tag.name))
+  const partiallySelected = filtered.some((tag) => selected.has(tag.name)) && !allSelected
+
+  const toggleAll = (checked: boolean): void => {
+    const next = new Set(selected)
+    for (const tag of filtered) {
+      if (checked) next.add(tag.name)
+      else next.delete(tag.name)
+    }
+    setSelected(next)
+  }
+
+  const toggleOne = (name: string, checked: boolean): void => {
+    const next = new Set(selected)
+    if (checked) next.add(name)
+    else next.delete(name)
+    setSelected(next)
+  }
+
+  const openCreate = (): void => {
+    setForm({ tagName: '', ref: project.defaultBranch || 'main' })
+    setCreateOpen(true)
+  }
+
+  const handleCreate = async (): Promise<void> => {
+    const tagName = form.tagName.trim()
+    const ref = form.ref.trim()
+    if (!tagName) return toast.error('请填写 Tag 名')
+    if (!ref) return toast.error('请选择目标 Ref')
+    setCreating(true)
+    try {
+      const result = await window.api.gitlab.createTag(
+        currentInstance,
+        currentToken.token,
+        project,
+        tagName,
+        ref
+      )
+      if (!result.ok) {
+        toast.error(result.message)
+        return
+      }
+      toast.success(`Tag ${tagName} 创建成功`)
+      setCreateOpen(false)
+      await loadTags()
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const handleDelete = async (): Promise<void> => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      const result = await window.api.gitlab.deleteTag(
+        currentInstance,
+        currentToken.token,
+        project,
+        deleteTarget.name
+      )
+      if (!result.ok) {
+        toast.error(result.message)
+        return
+      }
+      toast.success(`Tag ${deleteTarget.name} 已删除`)
+      setDeleteTarget(null)
+      await loadTags()
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const handleBatchDelete = async (): Promise<void> => {
+    const names = Array.from(selected)
+    if (names.length === 0) return
+    setBatchRunning(true)
+    try {
+      const result = await window.api.gitlab.batchDeleteTags(
+        currentInstance,
+        currentToken.token,
+        project,
+        names
+      )
+      setBatchOpen(false)
+      if (!result.ok) {
+        toast.error(result.message)
+        return
+      }
+      setBatchResult(result.data)
+      if (result.data.failures.length === 0) {
+        toast.success(`已删除 ${result.data.successCount} 个 Tag`)
+      } else {
+        toast.warning(`成功 ${result.data.successCount} 个，失败 ${result.data.failures.length} 个`)
+      }
+      await loadTags()
+    } finally {
+      setBatchRunning(false)
+    }
+  }
+
+  const copyName = async (name: string): Promise<void> => {
+    if (await copyText(name)) toast.success('Tag 名已复制')
+    else toast.error('复制失败')
+  }
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <PageHeader
+        title="Tag 管理"
+        description={project.projectPath}
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => void loadTags()} disabled={loading}>
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
+              刷新
+            </Button>
+            <Button size="sm" onClick={openCreate}>
+              <Plus />
+              新建 Tag
+            </Button>
+          </>
+        }
+      />
+
+      <div className="mb-3">
+        <Input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="搜索 Tag 名"
+          className="h-8 max-w-xs"
+        />
+      </div>
+
+      {selected.size > 0 && (
+        <div className="mb-3 flex items-center justify-between rounded-md border border-primary/20 bg-primary/5 px-3 py-2">
+          <span className="text-xs text-primary">已选 {selected.size} 个 Tag</span>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
+              取消选择
+            </Button>
+            <Button variant="destructive" size="sm" onClick={() => setBatchOpen(true)}>
+              <Trash2 />
+              批量删除
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
+      {loading && tags.length === 0 ? (
+        <div className="rounded-lg border py-16 text-center text-sm text-muted-foreground">
+          正在加载 Tag...
+        </div>
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={<Tag />}
+          title={query ? '没有匹配的 Tag' : '暂无 Tag'}
+          description={query ? '请调整搜索关键字。' : '当前仓库还没有 Tag，或尚未成功加载。'}
+          actionLabel="刷新"
+          onAction={() => void loadTags()}
+        />
+      ) : (
+        <div className="rounded-lg border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[44px]">
+                  <Checkbox
+                    checked={allSelected ? true : partiallySelected ? 'indeterminate' : false}
+                    onCheckedChange={(checked) => toggleAll(checked === true)}
+                  />
+                </TableHead>
+                <TableHead>Tag 名</TableHead>
+                <TableHead className="w-[110px]">指向提交</TableHead>
+                <TableHead className="w-[170px]">提交时间</TableHead>
+                <TableHead className="w-[100px]">受保护</TableHead>
+                <TableHead className="w-[100px] text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filtered.map((tag) => (
+                <ContextMenu key={tag.name}>
+                  <ContextMenuTrigger asChild>
+                    <TableRow data-state={selected.has(tag.name) ? 'selected' : undefined}>
+                  <TableCell>
+                    <Checkbox
+                      checked={selected.has(tag.name)}
+                      onCheckedChange={(checked) => toggleOne(tag.name, checked === true)}
+                    />
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{tag.name}</TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {shortHash(tag.commit?.short_id ?? tag.commit?.id)}
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {formatTime(tag.commit?.committed_date ?? tag.commit?.created_at)}
+                  </TableCell>
+                  <TableCell>
+                    {tag.protected ? (
+                      <Badge variant="warning">是</Badge>
+                    ) : (
+                      <Badge variant="outline">否</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title="复制 Tag 名"
+                        onClick={() => void copyName(tag.name)}
+                      >
+                        <Copy />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title="删除 Tag"
+                        className="text-destructive hover:bg-destructive/10"
+                        onClick={() => setDeleteTarget(tag)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </TableCell>
+                    </TableRow>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem onSelect={() => void copyName(tag.name)}>
+                      复制 Tag 名
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      className="text-destructive focus:text-destructive"
+                      onSelect={() => setDeleteTarget(tag)}
+                    >
+                      删除 Tag
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>新建 Tag</DialogTitle>
+            <DialogDescription>将在 {project.projectPath} 上基于指定 Ref 创建 Tag。</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>Tag 名</Label>
+              <Input
+                value={form.tagName}
+                onChange={(event) => setForm({ ...form, tagName: event.target.value })}
+                placeholder="v1.0.0"
+                className="font-mono"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>目标 Ref</Label>
+              <BranchCombobox
+                value={form.ref}
+                onChange={(value) => setForm({ ...form, ref: value })}
+                placeholder="选择或输入分支 / 提交"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={creating}>
+              取消
+            </Button>
+            <Button onClick={() => void handleCreate()} disabled={creating}>
+              {creating ? '创建中...' : '创建'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        title="删除 Tag"
+        description={`确认删除 Tag「${deleteTarget?.name ?? ''}」？该操作不可撤销。`}
+        confirmText="删除"
+        destructive
+        loading={deleting}
+        onConfirm={() => void handleDelete()}
+      />
+
+      <ConfirmDialog
+        open={batchOpen}
+        onOpenChange={setBatchOpen}
+        title="批量删除 Tag"
+        description={`将串行删除已选的 ${selected.size} 个 Tag，此操作不可撤销。`}
+        confirmText="批量删除"
+        destructive
+        loading={batchRunning}
+        onConfirm={() => void handleBatchDelete()}
+      />
+
+      <Dialog open={batchResult !== null} onOpenChange={(open) => !open && setBatchResult(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>批量删除结果</DialogTitle>
+            <DialogDescription>
+              成功 {batchResult?.successCount ?? 0} 个，失败 {batchResult?.failures.length ?? 0} 个。
+            </DialogDescription>
+          </DialogHeader>
+          {batchResult && batchResult.failures.length > 0 && (
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2">
+              {batchResult.failures.map((failure) => (
+                <div key={failure.name} className="text-xs">
+                  <span className="font-mono font-medium">{failure.name}</span>
+                  <span className="ml-2 text-muted-foreground">{failure.reason}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <DialogFooter>
+            <Button onClick={() => setBatchResult(null)}>知道了</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
