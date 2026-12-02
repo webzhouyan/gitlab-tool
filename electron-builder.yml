@@ -1,5 +1,5 @@
 appId: com.gitlabtool.desktop
-productName: GitLabTool
+productName: GitLab 本地管理工具
 directories:
   output: dist
   buildResources: build
@@ -8,8 +8,11 @@ files:
   - package.json
   - node_modules/**/*
 asar: true
+toolsets:
+  winCodeSign: "1.1.0"
 win:
-  signAndEditExecutable: false
+  icon: build/icon.ico
+  signExecutable: false
   target:
     - target: portable
       arch:

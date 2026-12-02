@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join } from 'path'
+import windowIcon from './resources/icon.png?asset'
 import { registerHandlers } from './ipc/registerHandlers'
 
 function createWindow(): void {
@@ -12,6 +13,7 @@ function createWindow(): void {
     show: false,
     autoHideMenuBar: true,
     title: 'GitLab 工具',
+    icon: windowIcon,
     backgroundColor: '#ffffff',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
