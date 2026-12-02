@@ -35,6 +35,8 @@ const api: AppApi = {
       ipcRenderer.invoke('gitlab:deleteBranch', instance, token, project, branch),
     listTags: (instance, token, project) =>
       ipcRenderer.invoke('gitlab:listTags', instance, token, project),
+    listTree: (instance, token, project, ref) =>
+      ipcRenderer.invoke('gitlab:listTree', instance, token, project, ref),
     createTag: (instance, token, project, tagName, ref) =>
       ipcRenderer.invoke('gitlab:createTag', instance, token, project, tagName, ref),
     deleteTag: (instance, token, project, tagName) =>

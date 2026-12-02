@@ -109,6 +109,19 @@ export interface TagDto {
   commit: CommitDto | null
 }
 
+export interface RepositoryTreeItem {
+  id: string
+  name: string
+  type: 'tree' | 'blob'
+  path: string
+  mode: string
+}
+
+export interface RepositoryTreeResult {
+  items: RepositoryTreeItem[]
+  truncated: boolean
+}
+
 export interface MergeRequestDto {
   id: number
   iid: number
@@ -240,6 +253,12 @@ export interface AppApi {
       token: string,
       project: ProjectEntry
     ): Promise<ApiResult<TagDto[]>>
+    listTree(
+      instance: GitLabInstance,
+      token: string,
+      project: ProjectEntry,
+      ref: string
+    ): Promise<ApiResult<RepositoryTreeResult>>
     createTag(
       instance: GitLabInstance,
       token: string,

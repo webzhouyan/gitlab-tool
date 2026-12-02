@@ -29,20 +29,11 @@ export function BranchCombobox({
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const sortedBranches = useMemo(
-    () =>
-      [...branches].sort((a, b) => {
-        if (a.default !== b.default) return a.default ? -1 : 1
-        return a.name.localeCompare(b.name)
-      }),
-    [branches]
-  )
-
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
-    if (!kw) return sortedBranches
-    return sortedBranches.filter((branch) => branch.name.toLowerCase().includes(kw))
-  }, [sortedBranches, keyword])
+    if (!kw) return branches
+    return branches.filter((branch) => branch.name.toLowerCase().includes(kw))
+  }, [branches, keyword])
 
   useEffect(() => {
     if (!open) return

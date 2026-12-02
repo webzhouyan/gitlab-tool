@@ -285,6 +285,13 @@ export function registerHandlers(): void {
     )
   )
   ipcMain.handle(
+    'gitlab:listTree',
+    wrap(
+      async (instance: GitLabInstance, token: string, project: ProjectEntry, ref: string) =>
+        gitlab.listRepositoryTree(instance, token, gitlab.resolveProjectRef(project), ref)
+    )
+  )
+  ipcMain.handle(
     'gitlab:createTag',
     wrap(
       async (

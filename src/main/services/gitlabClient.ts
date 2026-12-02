@@ -6,6 +6,8 @@ import type {
   MergeRequestPayload,
   ProjectDto,
   ProjectEntry,
+  RepositoryTreeItem,
+  RepositoryTreeResult,
   TagDto,
   UserDto
 } from '../../shared/types'
@@ -265,7 +267,84 @@ export async function listBranches(
   token: string,
   projectRef: string
 ): Promise<BranchDto[]> {
-  return requestAll<BranchDto>(instance, `/projects/${projectRef}/repository/branches`, token)
+  const branches = await requestAll<BranchDto>(
+    instance,
+    `/projects/${projectRef}/repository/branches`,
+    token
+  )
+
+  return branches.sort((left, right) => {
+    const leftTime = branchCommitTime(left)
+    const rightTime = branchCommitTime(right)
+    if (leftTime === null && rightTime === null) return 0
+    if (leftTime === null) return 1
+    if (rightTime === null) return -1
+    return rightTime - leftTime
+  })
+}
+
+function branchCommitTime(branch: BranchDto): number | null {
+  const commit = branch.commit
+  if (!commit) return null
+  const raw = commit.committed_date ?? commit.created_at ?? commit.authored_date
+  if (!raw) return null
+  const timestamp = Date.parse(raw)
+  return Number.isNaN(timestamp) ? null : timestamp
+}
+
+const TREE_MAX_PAGES = 30
+const TREE_MAX_ITEMS = 3000
+
+export async function listRepositoryTree(
+  instance: GitLabInstance,
+  token: string,
+  projectRef: string,
+  ref: string
+): Promise<RepositoryTreeResult> {
+  const items: RepositoryTreeItem[] = []
+  let page = 1
+  let truncated = false
+
+  while (true) {
+    const response = await request<RepositoryTreeItem[]>(
+      instance,
+      `/projects/${projectRef}/repository/tree`,
+      {
+        token,
+        query: { ref, recursive: true, per_page: 100, page }
+      }
+    )
+
+    const batch = Array.isArray(response.data) ? response.data : []
+    for (const item of batch) {
+      if (item.type !== 'tree' && item.type !== 'blob') continue
+      if (items.length >= TREE_MAX_ITEMS) {
+        truncated = true
+        break
+      }
+      items.push({
+        id: String(item.id),
+        name: item.name,
+        type: item.type,
+        path: item.path,
+        mode: item.mode
+      })
+    }
+
+    if (truncated) break
+
+    const nextRaw = response.headers.get('x-next-page')
+    const next = nextRaw ? Number(nextRaw) : 0
+    if (!nextRaw || !Number.isFinite(next) || next <= 0) break
+
+    if (page >= TREE_MAX_PAGES) {
+      truncated = true
+      break
+    }
+    page = next
+  }
+
+  return { items, truncated }
 }
 
 export async function createBranch(
