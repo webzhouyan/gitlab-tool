@@ -1,21 +1,55 @@
 import { create } from 'zustand'
-import type { AppConfig, BranchDto, GitLabInstance, PageKey, ProjectEntry, TokenEntry } from '@shared/types'
+import type {
+  AppConfig,
+  GitCredential,
+  GitRepo,
+  HydratedRef,
+  PageKey,
+  ProgressEvent,
+  RefItem
+} from '@shared/types'
+import { uuid } from '@/lib/utils'
 
 interface AppState {
   config: AppConfig
   ready: boolean
   page: PageKey
-  branches: BranchDto[]
-  branchesLoading: boolean
-  branchError: string | null
+  branches: RefItem[]
+  tags: RefItem[]
+  defaultBranch: string | null
+  refsLoading: boolean
+  refsError: string | null
+  hydrateTaskId: string | null
+  hydrateProgress: ProgressEvent | null
   setPage: (page: PageKey) => void
   init: () => Promise<void>
   reloadConfig: () => Promise<void>
   applyConfig: (updater: (config: AppConfig) => AppConfig) => void
-  setCurrentInstance: (instanceId: string | null) => void
-  setCurrentToken: (tokenId: string | null) => void
-  setCurrentProject: (projectId: string | null) => Promise<void>
-  refreshBranches: () => Promise<void>
+  setCurrentRepo: (repoId: string | null) => Promise<void>
+  setCurrentCredential: (credentialId: string | null) => Promise<void>
+  refreshRefs: (options?: { rehydrate?: boolean }) => Promise<void>
+  cancelHydration: () => Promise<void>
+}
+
+export function sortRefs(items: RefItem[]): RefItem[] {
+  return [...items].sort((left, right) => {
+    const leftTime = left.commit?.timestamp
+    const rightTime = right.commit?.timestamp
+    if (leftTime !== undefined && rightTime !== undefined) return rightTime - leftTime
+    if (leftTime !== undefined) return -1
+    if (rightTime !== undefined) return 1
+    return left.name.localeCompare(right.name, undefined, { numeric: true })
+  })
+}
+
+function mergeHydrated(refs: RefItem[], hydrated: HydratedRef[], type: 'branch' | 'tag'): RefItem[] {
+  const commits = new Map(
+    hydrated.filter((item) => item.type === type).map((item) => [item.name, item.commit])
+  )
+  if (commits.size === 0) return refs
+  return sortRefs(
+    refs.map((item) => (commits.has(item.name) ? { ...item, commit: commits.get(item.name)! } : item))
+  )
 }
 
 function persist(config: AppConfig): void {
@@ -24,48 +58,56 @@ function persist(config: AppConfig): void {
 
 export const useAppStore = create<AppState>((set, get) => ({
   config: {
-    instances: [],
-    tokens: [],
-    projects: [],
-    currentInstanceId: null,
-    currentTokenId: null,
-    currentProjectId: null
+    server: { baseUrl: undefined, ignoreSslErrors: false, protectedBranchPatterns: ['master', 'main', 'release/*'] },
+    credentials: [],
+    repos: [],
+    currentCredentialId: null,
+    currentRepoId: null
   },
   ready: false,
   page: 'branches',
   branches: [],
-  branchesLoading: false,
-  branchError: null,
+  tags: [],
+  defaultBranch: null,
+  refsLoading: false,
+  refsError: null,
+  hydrateTaskId: null,
+  hydrateProgress: null,
 
   setPage: (page) => set({ page }),
 
   init: async () => {
+    window.api.git.onProgress((event) => {
+      if (event.taskId === get().hydrateTaskId) {
+        set({ hydrateProgress: event })
+      }
+    })
     const config = await window.api.config.load()
-    const instance = config.instances.find((item) => item.id === config.currentInstanceId)
-    if (!instance) {
-      config.currentInstanceId = null
-      config.currentTokenId = null
-      config.currentProjectId = null
-    } else {
-      const token = config.tokens.find(
-        (item) => item.id === config.currentTokenId && item.instanceId === instance.id
-      )
-      if (!token) config.currentTokenId = null
-      const project = config.projects.find(
-        (item) => item.id === config.currentProjectId && item.instanceId === instance.id
-      )
-      if (!project) config.currentProjectId = null
+    if (!config.repos.some((item) => item.id === config.currentRepoId)) {
+      config.currentRepoId = null
+    }
+    if (!config.credentials.some((item) => item.id === config.currentCredentialId)) {
+      config.currentCredentialId = null
+    }
+    if (!config.currentRepoId && config.repos.length > 0) {
+      config.currentRepoId = config.repos.find((item) => item.isPinned)?.id ?? config.repos[0].id
+    }
+    if (!config.currentCredentialId && config.credentials.length > 0) {
+      config.currentCredentialId = config.credentials[0].id
     }
     set({ config, ready: true })
     persist(config)
-    if (config.currentProjectId) {
-      void get().refreshBranches()
+    if (config.currentRepoId) {
+      void get().refreshRefs()
     }
   },
 
   reloadConfig: async () => {
     const config = await window.api.config.load()
     set({ config })
+    if (config.currentRepoId) {
+      void get().refreshRefs()
+    }
   },
 
   applyConfig: (updater) => {
@@ -74,72 +116,152 @@ export const useAppStore = create<AppState>((set, get) => ({
     persist(next)
   },
 
-  setCurrentInstance: (instanceId) => {
-    const config = get().config
-    const tokens = config.tokens.filter((item) => item.instanceId === instanceId)
-    const tokenId = tokens.length === 1 ? tokens[0].id : null
-    const next: AppConfig = {
-      ...config,
-      currentInstanceId: instanceId,
-      currentTokenId: tokenId,
-      currentProjectId: null
-    }
-    set({ config: next, branches: [], branchError: null })
+  setCurrentRepo: async (repoId) => {
+    const next: AppConfig = { ...get().config, currentRepoId: repoId }
+    await get().cancelHydration()
+    set({
+      config: next,
+      branches: [],
+      tags: [],
+      defaultBranch: null,
+      refsError: null,
+      hydrateProgress: null
+    })
     persist(next)
+    await get().refreshRefs()
   },
 
-  setCurrentToken: (tokenId) => {
-    const next: AppConfig = { ...get().config, currentTokenId: tokenId }
-    set({ config: next })
+  setCurrentCredential: async (credentialId) => {
+    const next: AppConfig = { ...get().config, currentCredentialId: credentialId }
+    await get().cancelHydration()
+    set({ config: next, refsError: null, hydrateProgress: null })
     persist(next)
-    if (next.currentProjectId) {
-      void get().refreshBranches()
-    }
+    await get().refreshRefs()
   },
 
-  setCurrentProject: async (projectId) => {
-    const next: AppConfig = { ...get().config, currentProjectId: projectId }
-    set({ config: next, branches: [], branchError: null })
-    persist(next)
-    await get().refreshBranches()
-  },
-
-  refreshBranches: async () => {
+  refreshRefs: async (options) => {
     const state = get()
-    const config = state.config
-    const instance = config.instances.find((item) => item.id === config.currentInstanceId)
-    const token = config.tokens.find((item) => item.id === config.currentTokenId)
-    const project = config.projects.find((item) => item.id === config.currentProjectId)
+    const repo = state.config.repos.find((item) => item.id === state.config.currentRepoId)
+    const credential = state.config.credentials.find(
+      (item) => item.id === state.config.currentCredentialId
+    )
 
-    if (!instance || !token || !project) {
-      set({ branches: [], branchesLoading: false, branchError: null })
+    if (!repo) {
+      set({
+        branches: [],
+        tags: [],
+        defaultBranch: null,
+        refsLoading: false,
+        refsError: null
+      })
+      return
+    }
+    if (!credential) {
+      set({
+        branches: [],
+        tags: [],
+        defaultBranch: null,
+        refsLoading: false,
+        refsError: '请先在顶部选择凭据'
+      })
       return
     }
 
-    set({ branchesLoading: true, branchError: null })
-    const result = await window.api.gitlab.listBranches(instance, token.token, project)
-    if (result.ok) {
-      set({ branches: result.data, branchesLoading: false })
-    } else {
-      set({ branches: [], branchesLoading: false, branchError: result.message })
+    await get().cancelHydration()
+    set({ refsLoading: true, refsError: null })
+
+    const result = await window.api.git.listRefs(repo, credential, state.config.server)
+    if (!result.ok) {
+      set({
+        branches: [],
+        tags: [],
+        defaultBranch: null,
+        refsLoading: false,
+        refsError: result.message
+      })
+      return
     }
+
+    set({
+      branches: result.data.branches,
+      tags: result.data.tags,
+      defaultBranch: result.data.defaultBranch,
+      refsLoading: false
+    })
+
+    const latest = get()
+    const current = latest.config.repos.find((item) => item.id === repo.id)
+    if (current && current.defaultBranch !== result.data.defaultBranch) {
+      const next: AppConfig = {
+        ...latest.config,
+        repos: latest.config.repos.map((item) =>
+          item.id === repo.id ? { ...item, defaultBranch: result.data.defaultBranch } : item
+        )
+      }
+      set({ config: next })
+      persist(next)
+    }
+
+    if (options?.rehydrate === false) return
+
+    const missingBranches = result.data.branches.filter((item) => !item.commit)
+    const missingTags = result.data.tags.filter((item) => !item.commit)
+    if (missingBranches.length === 0 && missingTags.length === 0) return
+
+    const taskId = uuid()
+    set({ hydrateTaskId: taskId, hydrateProgress: null })
+    const hydrated = await window.api.git.hydrateRefTimes(
+      repo,
+      credential,
+      state.config.server,
+      { branches: missingBranches, tags: missingTags },
+      taskId
+    )
+
+    const stillCurrent =
+      get().hydrateTaskId === taskId &&
+      get().config.currentRepoId === repo.id &&
+      get().config.currentCredentialId === credential.id
+    if (!stillCurrent) return
+
+    if (hydrated.ok) {
+      set((previous) => ({
+        branches: mergeHydrated(previous.branches, hydrated.data.items, 'branch'),
+        tags: mergeHydrated(previous.tags, hydrated.data.items, 'tag'),
+        hydrateTaskId: null,
+        hydrateProgress: null
+      }))
+    } else {
+      set({ hydrateTaskId: null, hydrateProgress: null })
+    }
+  },
+
+  cancelHydration: async () => {
+    const taskId = get().hydrateTaskId
+    if (taskId) {
+      await window.api.git.cancelTask(taskId)
+    }
+    set({ hydrateTaskId: null, hydrateProgress: null })
   }
 }))
 
-export function useCurrentInstance(): GitLabInstance | null {
+export function useCurrentRepo(): GitRepo | null {
   return useAppStore(
-    (state) => state.config.instances.find((item) => item.id === state.config.currentInstanceId) ?? null
+    (state) => state.config.repos.find((item) => item.id === state.config.currentRepoId) ?? null
   )
 }
 
-export function useCurrentToken(): TokenEntry | null {
+export function useCurrentCredential(): GitCredential | null {
   return useAppStore(
-    (state) => state.config.tokens.find((item) => item.id === state.config.currentTokenId) ?? null
+    (state) =>
+      state.config.credentials.find((item) => item.id === state.config.currentCredentialId) ?? null
   )
 }
 
-export function useCurrentProject(): ProjectEntry | null {
+export function useIsReadonly(): boolean {
   return useAppStore(
-    (state) => state.config.projects.find((item) => item.id === state.config.currentProjectId) ?? null
+    (state) =>
+      state.config.credentials.find((item) => item.id === state.config.currentCredentialId)?.role ===
+      'readonly'
   )
 }

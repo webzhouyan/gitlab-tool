@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Copy, Plus, RefreshCw, Tag, Trash2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Copy, Loader2, Plus, RefreshCw, Tag, Trash2, X } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
@@ -16,7 +16,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   ContextMenu,
@@ -28,57 +27,39 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
   useAppStore,
-  useCurrentInstance,
-  useCurrentProject,
-  useCurrentToken
+  useCurrentCredential,
+  useCurrentRepo,
+  useIsReadonly
 } from '@/store/useAppStore'
-import type { BatchDeleteResultDto, TagDto } from '@shared/types'
-import { copyText, formatTime, shortHash } from '@/lib/utils'
+import type { BatchDeleteResultDto, RefItem } from '@shared/types'
+import { copyText, formatTime } from '@/lib/utils'
 
 export function TagsPage(): React.JSX.Element {
-  const currentInstance = useCurrentInstance()
-  const currentToken = useCurrentToken()
-  const project = useCurrentProject()
+  const repo = useCurrentRepo()
+  const credential = useCurrentCredential()
+  const readonly = useIsReadonly()
+  const server = useAppStore((state) => state.config.server)
+  const tags = useAppStore((state) => state.tags)
+  const defaultBranch = useAppStore((state) => state.defaultBranch)
+  const branches = useAppStore((state) => state.branches)
+  const refsLoading = useAppStore((state) => state.refsLoading)
+  const refsError = useAppStore((state) => state.refsError)
+  const hydrateTaskId = useAppStore((state) => state.hydrateTaskId)
+  const hydrateProgress = useAppStore((state) => state.hydrateProgress)
+  const refreshRefs = useAppStore((state) => state.refreshRefs)
+  const cancelHydration = useAppStore((state) => state.cancelHydration)
   const setPage = useAppStore((state) => state.setPage)
 
-  const [tags, setTags] = useState<TagDto[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
-
   const [createOpen, setCreateOpen] = useState(false)
   const [form, setForm] = useState({ tagName: '', ref: '' })
   const [creating, setCreating] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<TagDto | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<RefItem | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
   const [batchResult, setBatchResult] = useState<BatchDeleteResultDto | null>(null)
-
-  const loadTags = async (): Promise<void> => {
-    if (!currentInstance || !currentToken || !project) return
-    setLoading(true)
-    setError(null)
-    const result = await window.api.gitlab.listTags(currentInstance, currentToken.token, project)
-    if (result.ok) {
-      setTags(result.data)
-      setSelected(new Set())
-    } else {
-      setTags([])
-      setError(result.message)
-    }
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    setTags([])
-    setSelected(new Set())
-    if (project && currentToken) {
-      void loadTags()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.id, currentToken?.id])
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
@@ -86,31 +67,31 @@ export function TagsPage(): React.JSX.Element {
     return tags.filter((tag) => tag.name.toLowerCase().includes(keyword))
   }, [tags, query])
 
-  if (!project || !currentInstance) {
+  if (!repo) {
     return (
       <div className="flex flex-1 flex-col">
         <PageHeader title="Tag 管理" />
         <EmptyState
           icon={<Tag />}
           title="请先选择仓库"
-          description="在顶部上下文栏选择实例、Token 与仓库后，即可查看和管理远程 Tag。"
+          description="在顶部「当前仓库」下拉框中选择仓库后，即可查看和管理远程 Tag。"
           actionLabel="前往仓库管理"
-          onAction={() => setPage('projects')}
+          onAction={() => setPage('repos')}
         />
       </div>
     )
   }
 
-  if (!currentToken) {
+  if (!credential) {
     return (
       <div className="flex flex-1 flex-col">
-        <PageHeader title="Tag 管理" description={project.projectPath} />
+        <PageHeader title="Tag 管理" description={repo.repoUrl} />
         <EmptyState
           icon={<Tag />}
-          title="请先选择 Token"
-          description="Tag 操作需要通过 Token 调用 GitLab API。"
-          actionLabel="前往 Token 管理"
-          onAction={() => setPage('tokens')}
+          title="请先选择凭据"
+          description="在顶部「当前凭据」下拉框中选择包含 Token 的凭据后再操作。"
+          actionLabel="前往凭据管理"
+          onAction={() => setPage('credentials')}
         />
       </div>
     )
@@ -136,7 +117,8 @@ export function TagsPage(): React.JSX.Element {
   }
 
   const openCreate = (): void => {
-    setForm({ tagName: '', ref: project.defaultBranch || 'main' })
+    if (readonly) return toast.error('当前为只读凭据，请切换有写权限的凭据')
+    setForm({ tagName: '', ref: defaultBranch || branches[0]?.name || 'main' })
     setCreateOpen(true)
   }
 
@@ -147,20 +129,14 @@ export function TagsPage(): React.JSX.Element {
     if (!ref) return toast.error('请选择目标 Ref')
     setCreating(true)
     try {
-      const result = await window.api.gitlab.createTag(
-        currentInstance,
-        currentToken.token,
-        project,
-        tagName,
-        ref
-      )
+      const result = await window.api.git.createTag(repo, credential, server, tagName, ref)
       if (!result.ok) {
         toast.error(result.message)
         return
       }
       toast.success(`Tag ${tagName} 创建成功`)
       setCreateOpen(false)
-      await loadTags()
+      await refreshRefs()
     } finally {
       setCreating(false)
     }
@@ -170,19 +146,14 @@ export function TagsPage(): React.JSX.Element {
     if (!deleteTarget) return
     setDeleting(true)
     try {
-      const result = await window.api.gitlab.deleteTag(
-        currentInstance,
-        currentToken.token,
-        project,
-        deleteTarget.name
-      )
+      const result = await window.api.git.deleteTag(repo, credential, server, deleteTarget.name)
       if (!result.ok) {
         toast.error(result.message)
         return
       }
       toast.success(`Tag ${deleteTarget.name} 已删除`)
       setDeleteTarget(null)
-      await loadTags()
+      await refreshRefs()
     } finally {
       setDeleting(false)
     }
@@ -193,24 +164,20 @@ export function TagsPage(): React.JSX.Element {
     if (names.length === 0) return
     setBatchRunning(true)
     try {
-      const result = await window.api.gitlab.batchDeleteTags(
-        currentInstance,
-        currentToken.token,
-        project,
-        names
-      )
+      const result = await window.api.git.batchDeleteTags(repo, credential, server, names)
       setBatchOpen(false)
       if (!result.ok) {
         toast.error(result.message)
         return
       }
       setBatchResult(result.data)
+      setSelected(new Set())
       if (result.data.failures.length === 0) {
         toast.success(`已删除 ${result.data.successCount} 个 Tag`)
       } else {
         toast.warning(`成功 ${result.data.successCount} 个，失败 ${result.data.failures.length} 个`)
       }
-      await loadTags()
+      await refreshRefs()
     } finally {
       setBatchRunning(false)
     }
@@ -221,18 +188,42 @@ export function TagsPage(): React.JSX.Element {
     else toast.error('复制失败')
   }
 
+  const hydrating = hydrateTaskId !== null
+  const hydrateText = hydrateProgress
+    ? `${hydrateProgress.phase} ${hydrateProgress.loaded}${
+        hydrateProgress.total ? `/${hydrateProgress.total}` : ''
+      }`
+    : '后台补全提交信息'
+
   return (
     <div className="flex flex-1 flex-col">
       <PageHeader
         title="Tag 管理"
-        description={project.projectPath}
+        description={repo.repoUrl}
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => void loadTags()} disabled={loading}>
-              <RefreshCw className={loading ? 'animate-spin' : ''} />
+            {hydrating && (
+              <Button variant="ghost" size="sm" onClick={() => void cancelHydration()}>
+                <Loader2 className="animate-spin" />
+                {hydrateText}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void refreshRefs()}
+              disabled={refsLoading}
+            >
+              <RefreshCw className={refsLoading ? 'animate-spin' : ''} />
               刷新
             </Button>
-            <Button size="sm" onClick={openCreate}>
+            <Button
+              size="sm"
+              onClick={openCreate}
+              disabled={readonly}
+              title={readonly ? '当前为只读凭据，请切换有写权限的凭据' : undefined}
+            >
               <Plus />
               新建 Tag
             </Button>
@@ -256,7 +247,13 @@ export function TagsPage(): React.JSX.Element {
             <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
               取消选择
             </Button>
-            <Button variant="destructive" size="sm" onClick={() => setBatchOpen(true)}>
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={readonly}
+              title={readonly ? '当前为只读凭据，请切换有写权限的凭据' : undefined}
+              onClick={() => setBatchOpen(true)}
+            >
               <Trash2 />
               批量删除
             </Button>
@@ -264,15 +261,15 @@ export function TagsPage(): React.JSX.Element {
         </div>
       )}
 
-      {error && (
-        <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-          {error}
+      {refsError && (
+        <div className="mb-3 whitespace-pre-wrap rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          {refsError}
         </div>
       )}
 
-      {loading && tags.length === 0 ? (
+      {refsLoading && tags.length === 0 ? (
         <div className="rounded-lg border py-16 text-center text-sm text-muted-foreground">
-          正在加载 Tag...
+          正在读取远程 Tag...
         </div>
       ) : filtered.length === 0 ? (
         <EmptyState
@@ -280,7 +277,7 @@ export function TagsPage(): React.JSX.Element {
           title={query ? '没有匹配的 Tag' : '暂无 Tag'}
           description={query ? '请调整搜索关键字。' : '当前仓库还没有 Tag，或尚未成功加载。'}
           actionLabel="刷新"
-          onAction={() => void loadTags()}
+          onAction={() => void refreshRefs()}
         />
       ) : (
         <div className="rounded-lg border">
@@ -295,73 +292,89 @@ export function TagsPage(): React.JSX.Element {
                 </TableHead>
                 <TableHead>Tag 名</TableHead>
                 <TableHead className="w-[110px]">指向提交</TableHead>
-                <TableHead className="w-[170px]">提交时间</TableHead>
-                <TableHead className="w-[100px]">受保护</TableHead>
+                <TableHead className="w-[130px]">提交人</TableHead>
+                <TableHead className="w-[240px]">Commit 信息</TableHead>
+                <TableHead className="w-[160px]">提交时间</TableHead>
                 <TableHead className="w-[100px] text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((tag) => (
-                <ContextMenu key={tag.name}>
-                  <ContextMenuTrigger asChild>
-                    <TableRow data-state={selected.has(tag.name) ? 'selected' : undefined}>
-                  <TableCell>
-                    <Checkbox
-                      checked={selected.has(tag.name)}
-                      onCheckedChange={(checked) => toggleOne(tag.name, checked === true)}
-                    />
-                  </TableCell>
-                  <TableCell className="font-mono text-xs">{tag.name}</TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground">
-                    {shortHash(tag.commit?.short_id ?? tag.commit?.id)}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {formatTime(tag.commit?.committed_date ?? tag.commit?.created_at)}
-                  </TableCell>
-                  <TableCell>
-                    {tag.protected ? (
-                      <Badge variant="warning">是</Badge>
-                    ) : (
-                      <Badge variant="outline">否</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="flex justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="复制 Tag 名"
-                        onClick={() => void copyName(tag.name)}
+              {filtered.map((tag) => {
+                const firstLine = tag.commit?.message.split('\n')[0] ?? ''
+                return (
+                  <ContextMenu key={tag.name}>
+                    <ContextMenuTrigger asChild>
+                      <TableRow data-state={selected.has(tag.name) ? 'selected' : undefined}>
+                        <TableCell>
+                          <Checkbox
+                            checked={selected.has(tag.name)}
+                            onCheckedChange={(checked) => toggleOne(tag.name, checked === true)}
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{tag.name}</TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {tag.sha.slice(0, 8)}
+                        </TableCell>
+                        <TableCell className="truncate text-xs">
+                          {tag.commit?.author ?? '-'}
+                        </TableCell>
+                        <TableCell className="max-w-[240px]">
+                          {tag.commit ? (
+                            <span
+                              className="block truncate text-xs"
+                              title={tag.commit.message}
+                            >
+                              {firstLine}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {tag.commit ? formatTime(tag.commit.timestamp) : '-'}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title="复制 Tag 名"
+                              onClick={() => void copyName(tag.name)}
+                            >
+                              <Copy />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              title={
+                                readonly ? '当前为只读凭据，请切换有写权限的凭据' : '删除 Tag'
+                              }
+                              disabled={readonly}
+                              className="text-destructive hover:bg-destructive/10"
+                              onClick={() => setDeleteTarget(tag)}
+                            >
+                              <Trash2 />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuItem onSelect={() => void copyName(tag.name)}>
+                        复制 Tag 名
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        disabled={readonly}
+                        className="text-destructive focus:text-destructive"
+                        onSelect={() => setDeleteTarget(tag)}
                       >
-                        <Copy />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="删除 Tag"
-                        className="text-destructive hover:bg-destructive/10"
-                        onClick={() => setDeleteTarget(tag)}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </div>
-                  </TableCell>
-                    </TableRow>
-                  </ContextMenuTrigger>
-                  <ContextMenuContent>
-                    <ContextMenuItem onSelect={() => void copyName(tag.name)}>
-                      复制 Tag 名
-                    </ContextMenuItem>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem
-                      className="text-destructive focus:text-destructive"
-                      onSelect={() => setDeleteTarget(tag)}
-                    >
-                      删除 Tag
-                    </ContextMenuItem>
-                  </ContextMenuContent>
-                </ContextMenu>
-              ))}
+                        删除 Tag
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
+                )
+              })}
             </TableBody>
           </Table>
         </div>
@@ -371,7 +384,7 @@ export function TagsPage(): React.JSX.Element {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>新建 Tag</DialogTitle>
-            <DialogDescription>将在 {project.projectPath} 上基于指定 Ref 创建 Tag。</DialogDescription>
+            <DialogDescription>将在 {repo.name} 上基于指定 Ref 创建并推送 Tag。</DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">

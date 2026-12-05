@@ -1,5 +1,5 @@
 appId: com.gitlabtool.desktop
-productName: GitLab 本地管理工具
+productName: Git Tool
 directories:
   output: dist
   buildResources: build
@@ -14,8 +14,9 @@ win:
   icon: build/icon.ico
   signExecutable: false
   target:
-    - target: portable
+    - target: dir
       arch:
         - x64
-portable:
-  artifactName: GitLabTool-${version}-portable.exe
+electronLanguages:
+  - zh-CN
+  - en-US

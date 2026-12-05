@@ -136,7 +136,7 @@ export function BranchCombobox({
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-mono text-xs">{branch.name}</span>
                 <span className="block truncate text-[11px] text-muted-foreground">
-                  {branch.default ? '默认分支' : branch.commit?.short_id}
+                  {branch.isDefault ? '默认分支' : branch.sha.slice(0, 8)}
                 </span>
               </span>
               {branch.name === value && <Check className="h-3.5 w-3.5 text-primary" />}

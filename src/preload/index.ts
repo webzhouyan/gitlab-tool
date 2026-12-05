@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppApi } from '../shared/types'
+import type { AppApi, ProgressEvent } from '../shared/types'
 
 const api: AppApi = {
   config: {
@@ -8,57 +8,131 @@ const api: AppApi = {
     export: () => ipcRenderer.invoke('config:export'),
     import: () => ipcRenderer.invoke('config:import')
   },
+  cache: {
+    clearCommits: () => ipcRenderer.invoke('cache:clearCommits')
+  },
   logs: {
     list: () => ipcRenderer.invoke('logs:list'),
     clear: () => ipcRenderer.invoke('logs:clear')
   },
   system: {
     selectDirectory: () => ipcRenderer.invoke('system:selectDirectory'),
+    selectFile: () => ipcRenderer.invoke('system:selectFile'),
     openExternal: (url) => ipcRenderer.invoke('system:openExternal', url)
   },
-  gitlab: {
-    testInstance: (instance) => ipcRenderer.invoke('gitlab:testInstance', instance),
-    verifyToken: (instance, token) => ipcRenderer.invoke('gitlab:verifyToken', instance, token),
-    getProject: (instance, token, projectRef) =>
-      ipcRenderer.invoke('gitlab:getProject', instance, token, projectRef),
-    syncProjects: (instance, token, options) =>
-      ipcRenderer.invoke('gitlab:syncProjects', instance, token, options),
-    searchProjects: (instance, token, keyword) =>
-      ipcRenderer.invoke('gitlab:searchProjects', instance, token, keyword),
-    downloadArchive: (instance, token, project, ref, targetDir) =>
-      ipcRenderer.invoke('gitlab:downloadArchive', instance, token, project, ref, targetDir),
-    listBranches: (instance, token, project) =>
-      ipcRenderer.invoke('gitlab:listBranches', instance, token, project),
-    createBranch: (instance, token, project, branch, ref) =>
-      ipcRenderer.invoke('gitlab:createBranch', instance, token, project, branch, ref),
-    deleteBranch: (instance, token, project, branch) =>
-      ipcRenderer.invoke('gitlab:deleteBranch', instance, token, project, branch),
-    listTags: (instance, token, project) =>
-      ipcRenderer.invoke('gitlab:listTags', instance, token, project),
-    listTree: (instance, token, project, ref) =>
-      ipcRenderer.invoke('gitlab:listTree', instance, token, project, ref),
-    createTag: (instance, token, project, tagName, ref) =>
-      ipcRenderer.invoke('gitlab:createTag', instance, token, project, tagName, ref),
-    deleteTag: (instance, token, project, tagName) =>
-      ipcRenderer.invoke('gitlab:deleteTag', instance, token, project, tagName),
-    batchDeleteTags: (instance, token, project, names) =>
-      ipcRenderer.invoke('gitlab:batchDeleteTags', instance, token, project, names),
-    createMergeRequest: (instance, token, project, payload) =>
-      ipcRenderer.invoke('gitlab:createMergeRequest', instance, token, project, payload),
-    mergeWithAutoClose: (instance, token, project, iid) =>
-      ipcRenderer.invoke('gitlab:mergeWithAutoClose', instance, token, project, iid),
-    getFile: (instance, token, project, filePath, ref) =>
-      ipcRenderer.invoke('gitlab:getFile', instance, token, project, filePath, ref),
-    updateFile: (instance, token, project, filePath, branch, content, commitMessage) =>
+  git: {
+    onProgress: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: ProgressEvent): void =>
+        callback(payload)
+      ipcRenderer.on('git:progress', listener)
+      return () => ipcRenderer.removeListener('git:progress', listener)
+    },
+    cancelTask: (taskId) => ipcRenderer.invoke('git:cancelTask', taskId),
+    diagnoseConnection: (repoUrl, credential, server) =>
+      ipcRenderer.invoke('git:diagnoseConnection', repoUrl, credential, server),
+    listRefs: (repo, credential, server) =>
+      ipcRenderer.invoke('git:listRefs', repo, credential, server),
+    hydrateRefTimes: (repo, credential, server, request, taskId) =>
+      ipcRenderer.invoke('git:hydrateRefTimes', repo, credential, server, request, taskId),
+    listBranchCommits: (repo, credential, server, branch, depth, taskId) =>
+      ipcRenderer.invoke('git:listBranchCommits', repo, credential, server, branch, depth, taskId),
+    createBranch: (repo, credential, server, branch, sourceRef) =>
+      ipcRenderer.invoke('git:createBranch', repo, credential, server, branch, sourceRef),
+    deleteBranch: (repo, credential, server, branch) =>
+      ipcRenderer.invoke('git:deleteBranch', repo, credential, server, branch),
+    createTag: (repo, credential, server, tagName, sourceRef) =>
+      ipcRenderer.invoke('git:createTag', repo, credential, server, tagName, sourceRef),
+    deleteTag: (repo, credential, server, tagName) =>
+      ipcRenderer.invoke('git:deleteTag', repo, credential, server, tagName),
+    batchDeleteTags: (repo, credential, server, names) =>
+      ipcRenderer.invoke('git:batchDeleteTags', repo, credential, server, names),
+    downloadSnapshot: (repo, credential, server, ref, targetDir, taskId) =>
       ipcRenderer.invoke(
-        'gitlab:updateFile',
-        instance,
-        token,
-        project,
+        'git:downloadSnapshot',
+        repo,
+        credential,
+        server,
+        ref,
+        targetDir,
+        taskId
+      ),
+    prepareEditorWorkspace: (repo, credential, server, ref, forceRefresh, taskId) =>
+      ipcRenderer.invoke(
+        'git:prepareEditorWorkspace',
+        repo,
+        credential,
+        server,
+        ref,
+        forceRefresh,
+        taskId
+      ),
+    readEditorFile: (repo, ref, filePath) =>
+      ipcRenderer.invoke('git:readEditorFile', repo, ref, filePath),
+    updateEditorFile: (repo, credential, server, ref, filePath, content, commitMessage, taskId) =>
+      ipcRenderer.invoke(
+        'git:updateEditorFile',
+        repo,
+        credential,
+        server,
+        ref,
         filePath,
-        branch,
         content,
-        commitMessage
+        commitMessage,
+        taskId
+      ),
+    createEditorFile: (repo, credential, server, ref, filePath, content, commitMessage, taskId) =>
+      ipcRenderer.invoke(
+        'git:createEditorFile',
+        repo,
+        credential,
+        server,
+        ref,
+        filePath,
+        content,
+        commitMessage,
+        taskId
+      ),
+    deleteEditorFile: (repo, credential, server, ref, filePath, commitMessage, taskId) =>
+      ipcRenderer.invoke(
+        'git:deleteEditorFile',
+        repo,
+        credential,
+        server,
+        ref,
+        filePath,
+        commitMessage,
+        taskId
+      ),
+    uploadReplaceEditorFile: (
+      repo,
+      credential,
+      server,
+      ref,
+      targetFilePath,
+      localFilePath,
+      commitMessage,
+      taskId
+    ) =>
+      ipcRenderer.invoke(
+        'git:uploadReplaceEditorFile',
+        repo,
+        credential,
+        server,
+        ref,
+        targetFilePath,
+        localFilePath,
+        commitMessage,
+        taskId
+      ),
+    mergeBranch: (repo, credential, server, sourceBranch, targetBranch, taskId) =>
+      ipcRenderer.invoke(
+        'git:mergeBranch',
+        repo,
+        credential,
+        server,
+        sourceBranch,
+        targetBranch,
+        taskId
       )
   }
 }

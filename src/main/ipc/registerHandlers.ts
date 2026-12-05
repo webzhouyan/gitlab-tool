@@ -5,18 +5,19 @@ import { randomUUID } from 'crypto'
 import type {
   ApiResult,
   AppConfig,
+  BatchDeleteResultDto,
   ExportResultDto,
   ExportedConfig,
-  GitLabInstance,
+  GitCredential,
+  GitRepo,
   ImportResultDto,
-  MergeRequestPayload,
-  ProjectEntry,
-  SyncOptions
+  ServerConfig
 } from '../../shared/types'
+import { clearCommitCache } from '../services/commitCacheService'
 import { loadConfig, normalizeImport, saveConfig } from '../services/configService'
 import { addLog, clearLogs, listLogs } from '../services/logService'
-import * as gitlab from '../services/gitlabClient'
-import { downloadArchive } from '../services/archiveService'
+import * as git from '../services/gitService'
+import { GitHttpError } from '../services/gitHttpAdapter'
 
 type Handler = (...args: any[]) => Promise<any>
 
@@ -28,7 +29,7 @@ function wrap<T>(handler: Handler): (...args: any[]) => Promise<ApiResult<T>> {
     } catch (error) {
       return {
         ok: false,
-        statusCode: error instanceof gitlab.GitLabError ? error.statusCode : undefined,
+        statusCode: error instanceof GitHttpError ? error.statusCode : undefined,
         message: error instanceof Error ? error.message : String(error)
       }
     }
@@ -36,7 +37,7 @@ function wrap<T>(handler: Handler): (...args: any[]) => Promise<ApiResult<T>> {
 }
 
 async function withLog<T>(
-  meta: { instance: GitLabInstance; projectPath?: string; action: string; target: string },
+  meta: { repo: GitRepo; action: string; target: string },
   run: () => Promise<T>,
   successMessage: (data: T) => string
 ): Promise<T> {
@@ -44,8 +45,8 @@ async function withLog<T>(
   try {
     const data = await run()
     await addLog({
-      instanceName: meta.instance.name,
-      projectPath: meta.projectPath,
+      repoName: meta.repo.name,
+      repoUrl: meta.repo.repoUrl,
       action: meta.action,
       target: meta.target,
       success: true,
@@ -55,8 +56,8 @@ async function withLog<T>(
     return data
   } catch (error) {
     await addLog({
-      instanceName: meta.instance.name,
-      projectPath: meta.projectPath,
+      repoName: meta.repo.name,
+      repoUrl: meta.repo.repoUrl,
       action: meta.action,
       target: meta.target,
       success: false,
@@ -76,10 +77,10 @@ function timestampForFile(): string {
 async function exportConfig(): Promise<ApiResult<ExportResultDto>> {
   try {
     const result = await dialog.showSaveDialog({
-      title: '导出配置',
+      title: '导出仓库配置',
       defaultPath: path.join(
         process.env.USERPROFILE || process.cwd(),
-        `gitlab-tool-config-${timestampForFile()}.json`
+        `git-tool-config-${timestampForFile()}.json`
       ),
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
@@ -88,10 +89,10 @@ async function exportConfig(): Promise<ApiResult<ExportResultDto>> {
     }
     const config = loadConfig()
     const exported: ExportedConfig = {
-      version: '2.1',
+      version: '4.0',
       exportedAt: new Date().toISOString(),
-      instances: config.instances,
-      projects: config.projects.map(({ localPath, lastDownloadAt, ...rest }) => rest)
+      server: config.server,
+      repos: config.repos.map(({ localPath, lastDownloadAt, ...rest }) => rest)
     }
     fs.writeFileSync(result.filePath, JSON.stringify(exported, null, 2), 'utf8')
     return { ok: true, data: { canceled: false, filePath: result.filePath } }
@@ -103,64 +104,44 @@ async function exportConfig(): Promise<ApiResult<ExportResultDto>> {
 async function importConfig(): Promise<ApiResult<ImportResultDto>> {
   try {
     const result = await dialog.showOpenDialog({
-      title: '导入配置',
+      title: '导入仓库配置',
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
     if (result.canceled || result.filePaths.length === 0) {
-      return { ok: true, data: { addedInstances: 0, addedProjects: 0, skipped: 0 } }
+      return { ok: true, data: { addedRepos: 0, skipped: 0 } }
     }
     const raw = fs.readFileSync(result.filePaths[0], 'utf8')
     const imported = normalizeImport(JSON.parse(raw))
     const config = loadConfig()
 
-    const idMap = new Map<string, string>()
-    let addedInstances = 0
+    let addedRepos = 0
     let skipped = 0
-
-    for (const instance of imported.instances) {
-      const importedBaseUrl = instance.baseUrl.replace(/\/+$/, '')
-      const existing = config.instances.find(
-        (item) => item.baseUrl.replace(/\/+$/, '').toLowerCase() === importedBaseUrl.toLowerCase()
-      )
-      if (existing) {
-        idMap.set(instance.id, existing.id)
-        skipped += 1
-      } else {
-        const nextId = randomUUID()
-        config.instances.push({ ...instance, id: nextId, baseUrl: importedBaseUrl })
-        idMap.set(instance.id, nextId)
-        addedInstances += 1
-      }
-    }
-
-    let addedProjects = 0
-    for (const project of imported.projects) {
-      const mappedInstanceId = idMap.get(project.instanceId) ?? project.instanceId
-      if (!config.instances.some((item) => item.id === mappedInstanceId)) {
-        skipped += 1
-        continue
-      }
-      const exists = config.projects.some(
-        (item) => item.instanceId === mappedInstanceId && item.projectPath === project.projectPath
+    for (const repo of imported.repos) {
+      const exists = config.repos.some(
+        (item) => item.repoUrl.trim().toLowerCase() === repo.repoUrl.trim().toLowerCase()
       )
       if (exists) {
         skipped += 1
         continue
       }
-      config.projects.push({
-        ...project,
+      config.repos.push({
+        ...repo,
         id: randomUUID(),
-        instanceId: mappedInstanceId,
-        isPinned: project.isPinned ?? false,
+        isPinned: Boolean(repo.isPinned),
         localPath: null,
         lastDownloadAt: null
       })
-      addedProjects += 1
+      addedRepos += 1
     }
 
+    config.server = imported.server
+
+    if (!config.currentRepoId && config.repos.length > 0) {
+      config.currentRepoId = config.repos[0].id
+    }
     saveConfig(config)
-    return { ok: true, data: { addedInstances, addedProjects, skipped } }
+    return { ok: true, data: { addedRepos, skipped } }
   } catch (error) {
     return { ok: false, message: `导入失败：${error instanceof Error ? error.message : String(error)}` }
   }
@@ -173,6 +154,10 @@ export function registerHandlers(): void {
   })
   ipcMain.handle('config:export', async () => exportConfig())
   ipcMain.handle('config:import', async () => importConfig())
+
+  ipcMain.handle('cache:clearCommits', async () => {
+    clearCommitCache()
+  })
 
   ipcMain.handle('logs:list', async () => listLogs())
   ipcMain.handle('logs:clear', async () => {
@@ -187,91 +172,87 @@ export function registerHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0]
   })
+  ipcMain.handle('system:selectFile', async () => {
+    const result = await dialog.showOpenDialog({
+      title: '选择本地文件',
+      properties: ['openFile']
+    })
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
   ipcMain.handle('system:openExternal', async (_event, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url)
     }
   })
 
+  ipcMain.handle('git:cancelTask', async (_event, taskId: string) => {
+    if (typeof taskId === 'string' && taskId) git.cancelTask(taskId)
+  })
+
   ipcMain.handle(
-    'gitlab:testInstance',
-    wrap(async (instance: GitLabInstance) => gitlab.testInstance(instance))
+    'git:diagnoseConnection',
+    wrap(async (repoUrl: string, credential: GitCredential, server: ServerConfig) =>
+      git.diagnoseConnection(repoUrl, credential, server)
+    )
   )
+
   ipcMain.handle(
-    'gitlab:verifyToken',
-    wrap(async (instance: GitLabInstance, token: string) => gitlab.verifyToken(instance, token))
-  )
-  ipcMain.handle(
-    'gitlab:getProject',
-    wrap(async (instance: GitLabInstance, token: string, projectRef: string) =>
-      gitlab.getProject(instance, token, projectRef)
+    'git:listRefs',
+    wrap(async (repo: GitRepo, credential: GitCredential, server: ServerConfig) =>
+      git.listRefs(repo, credential, server)
     )
   )
   ipcMain.handle(
-    'gitlab:syncProjects',
-    wrap(async (instance: GitLabInstance, token: string, options: SyncOptions) =>
-      gitlab.syncProjects(instance, token, options)
-    )
-  )
-  ipcMain.handle(
-    'gitlab:searchProjects',
-    wrap(async (instance: GitLabInstance, token: string, keyword: string) =>
-      gitlab.searchProjects(instance, token, keyword)
-    )
-  )
-  ipcMain.handle(
-    'gitlab:downloadArchive',
+    'git:hydrateRefTimes',
     wrap(
       async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
-        ref: string,
-        targetDir: string
-      ) =>
-        withLog(
-          {
-            instance,
-            projectPath: project.projectPath,
-            action: '下载快照',
-            target: `${project.projectPath}@${ref}`
-          },
-          () => downloadArchive(instance, token, project, ref, targetDir),
-          (data) => `已解压 ${data.fileCount} 个文件到 ${data.localPath}`
-        )
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        request: { branches: any[]; tags: any[] },
+        taskId: string
+      ) => git.hydrateRefTimes(repo, credential, server, request, taskId)
     )
   )
   ipcMain.handle(
-    'gitlab:listBranches',
-    wrap(async (instance: GitLabInstance, token: string, project: ProjectEntry) =>
-      gitlab.listBranches(instance, token, gitlab.resolveProjectRef(project))
-    )
-  )
-  ipcMain.handle(
-    'gitlab:createBranch',
+    'git:listBranchCommits',
     wrap(
       async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
         branch: string,
-        ref: string
+        depth: number,
+        taskId: string
+      ) => git.listBranchCommits(repo, credential, server, branch, depth, taskId)
+    )
+  )
+  ipcMain.handle(
+    'git:createBranch',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        branch: string,
+        sourceRef: string
       ) =>
         withLog(
-          { instance, projectPath: project.projectPath, action: '新建分支', target: branch },
-          () => gitlab.createBranch(instance, token, gitlab.resolveProjectRef(project), branch, ref),
-          () => `已基于 ${ref} 创建分支 ${branch}`
+          { repo, action: '新建分支', target: branch },
+          () => git.createBranch(repo, credential, server, branch, sourceRef),
+          () => `已基于 ${sourceRef} 创建分支 ${branch}`
         )
     )
   )
   ipcMain.handle(
-    'gitlab:deleteBranch',
+    'git:deleteBranch',
     wrap(
-      async (instance: GitLabInstance, token: string, project: ProjectEntry, branch: string) =>
+      async (repo: GitRepo, credential: GitCredential, server: ServerConfig, branch: string) =>
         withLog(
-          { instance, projectPath: project.projectPath, action: '删除分支', target: branch },
+          { repo, action: '删除分支', target: branch },
           async () => {
-            await gitlab.deleteBranch(instance, token, gitlab.resolveProjectRef(project), branch)
+            await git.deleteBranch(repo, credential, server, branch)
             return null
           },
           () => '删除成功'
@@ -279,43 +260,30 @@ export function registerHandlers(): void {
     )
   )
   ipcMain.handle(
-    'gitlab:listTags',
-    wrap(async (instance: GitLabInstance, token: string, project: ProjectEntry) =>
-      gitlab.listTags(instance, token, gitlab.resolveProjectRef(project))
-    )
-  )
-  ipcMain.handle(
-    'gitlab:listTree',
-    wrap(
-      async (instance: GitLabInstance, token: string, project: ProjectEntry, ref: string) =>
-        gitlab.listRepositoryTree(instance, token, gitlab.resolveProjectRef(project), ref)
-    )
-  )
-  ipcMain.handle(
-    'gitlab:createTag',
+    'git:createTag',
     wrap(
       async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
         tagName: string,
-        ref: string
+        sourceRef: string
       ) =>
         withLog(
-          { instance, projectPath: project.projectPath, action: '新建 Tag', target: tagName },
-          () => gitlab.createTag(instance, token, gitlab.resolveProjectRef(project), tagName, ref),
-          () => `已基于 ${ref} 创建 Tag ${tagName}`
+          { repo, action: '新建 Tag', target: tagName },
+          () => git.createTag(repo, credential, server, tagName, sourceRef),
+          () => `已基于 ${sourceRef} 创建 Tag ${tagName}`
         )
     )
   )
   ipcMain.handle(
-    'gitlab:deleteTag',
+    'git:deleteTag',
     wrap(
-      async (instance: GitLabInstance, token: string, project: ProjectEntry, tagName: string) =>
+      async (repo: GitRepo, credential: GitCredential, server: ServerConfig, tagName: string) =>
         withLog(
-          { instance, projectPath: project.projectPath, action: '删除 Tag', target: tagName },
+          { repo, action: '删除 Tag', target: tagName },
           async () => {
-            await gitlab.deleteTag(instance, token, gitlab.resolveProjectRef(project), tagName)
+            await git.deleteTag(repo, credential, server, tagName)
             return null
           },
           () => '删除成功'
@@ -323,134 +291,203 @@ export function registerHandlers(): void {
     )
   )
   ipcMain.handle(
-    'gitlab:batchDeleteTags',
+    'git:batchDeleteTags',
     wrap(
-      async (instance: GitLabInstance, token: string, project: ProjectEntry, names: string[]) => {
+      async (repo: GitRepo, credential: GitCredential, server: ServerConfig, names: string[]) => {
         const start = Date.now()
-        const failures: Array<{ name: string; reason: string }> = []
-        let successCount = 0
-        for (const name of names) {
-          try {
-            await gitlab.deleteTag(instance, token, gitlab.resolveProjectRef(project), name)
-            successCount += 1
-          } catch (error) {
-            failures.push({
-              name,
-              reason: error instanceof Error ? error.message : String(error)
-            })
-          }
-        }
-        await addLog({
-          instanceName: instance.name,
-          projectPath: project.projectPath,
-          action: '批量删除 Tag',
-          target: `${names.length} 个 Tag`,
-          success: failures.length === 0,
-          durationMs: Date.now() - start,
-          message: `成功 ${successCount} 个，失败 ${failures.length} 个${
-            failures.length > 0 ? `：${failures.map((item) => item.name).join('、')}` : ''
-          }`
-        })
-        return { successCount, failures }
-      }
-    )
-  )
-  ipcMain.handle(
-    'gitlab:createMergeRequest',
-    wrap(
-      async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
-        payload: MergeRequestPayload
-      ) =>
-        withLog(
-          {
-            instance,
-            projectPath: project.projectPath,
-            action: '创建 MR',
-            target: `${payload.source_branch} → ${payload.target_branch}`
-          },
-          () =>
-            gitlab.createMergeRequest(instance, token, gitlab.resolveProjectRef(project), payload),
-          (data) => `已创建 !${data.iid} ${data.title}`
-        )
-    )
-  )
-  ipcMain.handle(
-    'gitlab:mergeWithAutoClose',
-    wrap(
-      async (instance: GitLabInstance, token: string, project: ProjectEntry, iid: number) => {
-        const start = Date.now()
+        let result: BatchDeleteResultDto
         try {
-          const result = await gitlab.mergeWithAutoClose(
-            instance,
-            token,
-            gitlab.resolveProjectRef(project),
-            iid
-          )
+          result = await git.batchDeleteTags(repo, credential, server, names)
           await addLog({
-            instanceName: instance.name,
-            projectPath: project.projectPath,
-            action: '合并 MR',
-            target: `!${iid}`,
-            success: result.merged,
+            repoName: repo.name,
+            repoUrl: repo.repoUrl,
+            action: '批量删除 Tag',
+            target: `${names.length} 个 Tag`,
+            success: result.failures.length === 0,
             durationMs: Date.now() - start,
-            message: result.message
+            message: `成功 ${result.successCount} 个，失败 ${result.failures.length} 个${
+              result.failures.length > 0
+                ? `：${result.failures.map((item) => item.name).join('、')}`
+                : ''
+            }`
           })
-          return result
         } catch (error) {
           await addLog({
-            instanceName: instance.name,
-            projectPath: project.projectPath,
-            action: '合并 MR',
-            target: `!${iid}`,
+            repoName: repo.name,
+            repoUrl: repo.repoUrl,
+            action: '批量删除 Tag',
+            target: `${names.length} 个 Tag`,
             success: false,
             durationMs: Date.now() - start,
             message: error instanceof Error ? error.message : String(error)
           })
           throw error
         }
+        return result
       }
     )
   )
   ipcMain.handle(
-    'gitlab:getFile',
+    'git:downloadSnapshot',
     wrap(
       async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
-        filePath: string,
-        ref: string
-      ) => gitlab.getFile(instance, token, gitlab.resolveProjectRef(project), filePath, ref)
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
+        targetDir: string,
+        taskId: string
+      ) =>
+        withLog(
+          { repo, action: '下载快照', target: `${ref} → ${targetDir}` },
+          () => git.downloadSnapshot(repo, credential, server, ref, targetDir, taskId),
+          (data) => `已克隆 ${data.fileCount} 个文件到 ${data.localPath}`
+        )
     )
   )
   ipcMain.handle(
-    'gitlab:updateFile',
+    'git:prepareEditorWorkspace',
     wrap(
       async (
-        instance: GitLabInstance,
-        token: string,
-        project: ProjectEntry,
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
+        forceRefresh: boolean,
+        taskId: string
+      ) => git.prepareEditorWorkspace(repo, credential, server, ref, forceRefresh, taskId)
+    )
+  )
+  ipcMain.handle(
+    'git:readEditorFile',
+    wrap(async (repo: GitRepo, ref: string, filePath: string) =>
+      git.readEditorFile(repo, ref, filePath)
+    )
+  )
+  ipcMain.handle(
+    'git:updateEditorFile',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
         filePath: string,
-        branch: string,
         content: string,
-        commitMessage: string
+        commitMessage: string,
+        taskId: string
       ) =>
         withLog(
-          { instance, projectPath: project.projectPath, action: '单文件提交', target: filePath },
+          { repo, action: '单文件提交', target: `${ref}:${filePath}` },
           () =>
-            gitlab.updateFile(
-              instance,
-              token,
-              gitlab.resolveProjectRef(project),
+            git.updateEditorFile(
+              repo,
+              credential,
+              server,
+              ref,
               filePath,
-              branch,
               content,
-              commitMessage
+              commitMessage,
+              taskId
             ),
-          () => `已提交到分支 ${branch}`
+          () => `已提交到分支 ${ref}`
+        )
+    )
+  )
+  ipcMain.handle(
+    'git:createEditorFile',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
+        filePath: string,
+        content: string,
+        commitMessage: string,
+        taskId: string
+      ) =>
+        withLog(
+          { repo, action: '新建文件', target: `${ref}:${filePath}` },
+          () =>
+            git.createEditorFile(
+              repo,
+              credential,
+              server,
+              ref,
+              filePath,
+              content,
+              commitMessage,
+              taskId
+            ),
+          () => `已新建并提交 ${filePath}`
+        )
+    )
+  )
+  ipcMain.handle(
+    'git:deleteEditorFile',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
+        filePath: string,
+        commitMessage: string,
+        taskId: string
+      ) =>
+        withLog(
+          { repo, action: '删除文件', target: `${ref}:${filePath}` },
+          () => git.deleteEditorFile(repo, credential, server, ref, filePath, commitMessage, taskId),
+          () => `已删除并提交 ${filePath}`
+        )
+    )
+  )
+  ipcMain.handle(
+    'git:uploadReplaceEditorFile',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        ref: string,
+        targetFilePath: string,
+        localFilePath: string,
+        commitMessage: string,
+        taskId: string
+      ) =>
+        withLog(
+          { repo, action: '上传替换文件', target: `${ref}:${targetFilePath}` },
+          () =>
+            git.uploadReplaceEditorFile(
+              repo,
+              credential,
+              server,
+              ref,
+              targetFilePath,
+              localFilePath,
+              commitMessage,
+              taskId
+            ),
+          () => `已上传并提交 ${targetFilePath}`
+        )
+    )
+  )
+  ipcMain.handle(
+    'git:mergeBranch',
+    wrap(
+      async (
+        repo: GitRepo,
+        credential: GitCredential,
+        server: ServerConfig,
+        sourceBranch: string,
+        targetBranch: string,
+        taskId: string
+      ) =>
+        withLog(
+          { repo, action: '合并分支', target: `${sourceBranch} → ${targetBranch}` },
+          () => git.mergeBranch(repo, credential, server, sourceBranch, targetBranch, taskId),
+          (data) => data.message
         )
     )
   )

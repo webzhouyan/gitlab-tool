@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join } from 'path'
 import windowIcon from './resources/icon.png?asset'
 import { registerHandlers } from './ipc/registerHandlers'
+import { cleanupAllWorkdirsSync, cleanupStaleWorkdirs } from './services/workdirManager'
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -12,7 +13,7 @@ function createWindow(): void {
     center: true,
     show: false,
     autoHideMenuBar: true,
-    title: 'GitLab 工具',
+    title: 'Git Tool',
     icon: windowIcon,
     backgroundColor: '#ffffff',
     webPreferences: {
@@ -45,12 +46,17 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
+  void cleanupStaleWorkdirs()
   registerHandlers()
   createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  cleanupAllWorkdirsSync()
 })
 
 app.on('window-all-closed', () => {

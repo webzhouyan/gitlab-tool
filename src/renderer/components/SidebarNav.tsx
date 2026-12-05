@@ -1,13 +1,4 @@
-import {
-  FileCode2,
-  FolderGit2,
-  GitBranch,
-  GitMerge,
-  KeyRound,
-  ScrollText,
-  Server,
-  Tag
-} from 'lucide-react'
+import { FileCode2, FolderGit2, GitBranch, GitMerge, KeyRound, ScrollText, Tag } from 'lucide-react'
 import type { PageKey } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { cn } from '@/lib/utils'
@@ -29,16 +20,15 @@ const groups: NavGroup[] = [
     items: [
       { key: 'branches', label: '分支管理', icon: <GitBranch /> },
       { key: 'tags', label: 'Tag 管理', icon: <Tag /> },
-      { key: 'merge-requests', label: '合并请求', icon: <GitMerge /> },
+      { key: 'merge', label: '分支合并', icon: <GitMerge /> },
       { key: 'file-editor', label: '单文件编辑', icon: <FileCode2 /> }
     ]
   },
   {
     label: '资源配置',
     items: [
-      { key: 'projects', label: '仓库管理', icon: <FolderGit2 /> },
-      { key: 'tokens', label: 'Token 管理', icon: <KeyRound /> },
-      { key: 'instances', label: '实例管理', icon: <Server /> }
+      { key: 'repos', label: '仓库管理', icon: <FolderGit2 /> },
+      { key: 'credentials', label: '凭据与服务器', icon: <KeyRound /> }
     ]
   },
   {

@@ -35,7 +35,7 @@ export function LogsPage(): React.JSX.Element {
     const keyword = query.trim().toLowerCase()
     if (!keyword) return logs
     return logs.filter((log) =>
-      [log.action, log.projectPath ?? '', log.target, log.message, log.instanceName]
+      [log.action, log.repoUrl ?? '', log.target, log.message, log.repoName]
         .join(' ')
         .toLowerCase()
         .includes(keyword)
@@ -58,7 +58,7 @@ export function LogsPage(): React.JSX.Element {
     <div className="flex flex-1 flex-col">
       <PageHeader
         title="操作日志"
-        description="自动记录下载快照、分支 / Tag、MR 与单文件提交等写操作，最多保留 500 条"
+        description="自动记录下载快照、分支 / Tag、分支合并与单文件提交等写操作，最多保留 500 条"
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => void loadLogs()} disabled={loading}>
@@ -92,7 +92,7 @@ export function LogsPage(): React.JSX.Element {
           icon={<ScrollText />}
           title={query ? '没有匹配的日志' : '暂无操作日志'}
           description={
-            query ? '请调整搜索关键字。' : '执行下载快照、分支 / Tag 变更、MR 或单文件提交后，日志会自动出现在这里。'
+            query ? '请调整搜索关键字。' : '执行下载快照、分支 / Tag 变更、分支合并或单文件提交后，日志会自动出现在这里。'
           }
           actionLabel="刷新"
           onAction={() => void loadLogs()}
@@ -103,8 +103,7 @@ export function LogsPage(): React.JSX.Element {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[160px]">时间</TableHead>
-                <TableHead className="w-[110px]">实例</TableHead>
-                <TableHead className="w-[170px]">仓库</TableHead>
+                <TableHead className="w-[110px]">仓库</TableHead>
                 <TableHead className="w-[110px]">操作类型</TableHead>
                 <TableHead className="w-[160px]">目标对象</TableHead>
                 <TableHead className="w-[80px]">状态</TableHead>
@@ -118,9 +117,9 @@ export function LogsPage(): React.JSX.Element {
                   <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
                     {formatTime(log.timestamp)}
                   </TableCell>
-                  <TableCell className="truncate text-xs">{log.instanceName}</TableCell>
-                  <TableCell className="truncate font-mono text-xs text-muted-foreground">
-                    {log.projectPath || '-'}
+                  <TableCell className="truncate text-xs">{log.repoName}</TableCell>
+                  <TableCell className="max-w-[200px] truncate font-mono text-xs text-muted-foreground">
+                    {log.repoUrl || '-'}
                   </TableCell>
                   <TableCell className="text-xs">{log.action}</TableCell>
                   <TableCell className="max-w-[160px] truncate text-xs">{log.target}</TableCell>

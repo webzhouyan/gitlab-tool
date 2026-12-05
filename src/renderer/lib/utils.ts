@@ -13,11 +13,11 @@ export function maskToken(token: string): string {
   return `****${tail}`
 }
 
-export function formatTime(iso?: string | null): string {
-  if (!iso) return '-'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  const pad = (value: number): string => String(value).padStart(2, '0')
+export function formatTime(value?: string | number | null): string {
+  if (value === null || value === undefined || value === '') return '-'
+  const date = typeof value === 'number' ? new Date(value) : new Date(value)
+  if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '-'
+  const pad = (item: number): string => String(item).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
     date.getHours()
   )}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`

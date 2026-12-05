@@ -1,25 +1,38 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { Toaster } from 'sonner'
 import { SidebarNav } from '@/components/SidebarNav'
 import { TopContextBar } from '@/components/TopContextBar'
 import { useAppStore } from '@/store/useAppStore'
-import { BranchesPage } from '@/pages/BranchesPage'
-import { TagsPage } from '@/pages/TagsPage'
-import { MergeRequestPage } from '@/pages/MergeRequestPage'
-import { FileEditorPage } from '@/pages/FileEditorPage'
-import { ProjectsPage } from '@/pages/ProjectsPage'
-import { TokensPage } from '@/pages/TokensPage'
-import { InstancesPage } from '@/pages/InstancesPage'
-import { LogsPage } from '@/pages/LogsPage'
+
+const BranchesPage = lazy(() =>
+  import('@/pages/BranchesPage').then((module) => ({ default: module.BranchesPage }))
+)
+const TagsPage = lazy(() =>
+  import('@/pages/TagsPage').then((module) => ({ default: module.TagsPage }))
+)
+const MergePage = lazy(() =>
+  import('@/pages/MergeBranchPage').then((module) => ({ default: module.MergeBranchPage }))
+)
+const FileEditorPage = lazy(() =>
+  import('@/pages/FileEditorPage').then((module) => ({ default: module.FileEditorPage }))
+)
+const ReposPage = lazy(() =>
+  import('@/pages/ProjectsPage').then((module) => ({ default: module.ProjectsPage }))
+)
+const CredentialsPage = lazy(() =>
+  import('@/pages/CredentialsPage').then((module) => ({ default: module.CredentialsPage }))
+)
+const LogsPage = lazy(() =>
+  import('@/pages/LogsPage').then((module) => ({ default: module.LogsPage }))
+)
 
 const pages = {
   branches: BranchesPage,
   tags: TagsPage,
-  'merge-requests': MergeRequestPage,
+  merge: MergePage,
   'file-editor': FileEditorPage,
-  projects: ProjectsPage,
-  tokens: TokensPage,
-  instances: InstancesPage,
+  repos: ReposPage,
+  credentials: CredentialsPage,
   logs: LogsPage
 }
 
@@ -39,7 +52,15 @@ export default function App(): React.JSX.Element {
         <SidebarNav />
         <main className="flex-1 overflow-hidden">
           <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col overflow-y-auto px-6 py-5">
-            <Page />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center py-16 text-sm text-muted-foreground">
+                  正在加载页面...
+                </div>
+              }
+            >
+              <Page />
+            </Suspense>
           </div>
         </main>
       </div>

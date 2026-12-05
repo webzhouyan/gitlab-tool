@@ -1,40 +1,62 @@
-export interface GitLabInstance {
-  id: string
-  name: string
-  baseUrl: string
+export type CredentialRole = 'readonly' | 'dev' | 'release'
+
+export interface ServerConfig {
+  baseUrl?: string
   ignoreSslErrors: boolean
+  protectedBranchPatterns: string[]
 }
 
-export interface TokenEntry {
+export interface GitCredential {
   id: string
   name: string
+  role: CredentialRole
+  username: string
   token: string
-  instanceId: string
+  authorName: string
+  authorEmail: string
   remark?: string
-  lastValid?: boolean | null
-  lastValidAt?: string | null
 }
 
-export interface ProjectEntry {
+export interface GitRepo {
   id: string
-  gitlabProjectId?: number | null
   name: string
-  projectPath: string
-  instanceId: string
+  repoUrl: string
   defaultBranch?: string | null
-  visibility?: string | null
   isPinned: boolean
-  lastValid?: boolean | null
-  lastValidAt?: string | null
   localPath?: string | null
   lastDownloadAt?: string | null
+}
+
+export interface CommitMeta {
+  sha: string
+  timestamp: number
+  author: string
+  email?: string
+  message: string
+}
+
+export interface RefItem {
+  name: string
+  sha: string
+  isDefault?: boolean
+  isProtectedLocal?: boolean
+  commit?: CommitMeta | null
+}
+
+export interface DiagnosticResult {
+  ok: boolean
+  finalUrl: string
+  statusCode?: number
+  durationMs: number
+  redirects: Array<{ from: string; to: string; statusCode: number }>
+  message: string
 }
 
 export interface OperationLogEntry {
   id: string
   timestamp: string
-  instanceName: string
-  projectPath?: string
+  repoName: string
+  repoUrl?: string
   action: string
   target: string
   success: boolean
@@ -43,70 +65,48 @@ export interface OperationLogEntry {
 }
 
 export interface AppConfig {
-  instances: GitLabInstance[]
-  tokens: TokenEntry[]
-  projects: ProjectEntry[]
-  currentInstanceId?: string | null
-  currentTokenId?: string | null
-  currentProjectId?: string | null
+  server: ServerConfig
+  credentials: GitCredential[]
+  repos: GitRepo[]
+  currentCredentialId?: string | null
+  currentRepoId?: string | null
 }
 
 export interface ExportedConfig {
   version: string
   exportedAt: string
-  instances: GitLabInstance[]
-  projects: Array<Omit<ProjectEntry, 'localPath' | 'lastDownloadAt'>>
+  server: ServerConfig
+  repos: GitRepo[]
 }
 
 export type PageKey =
   | 'branches'
   | 'tags'
-  | 'merge-requests'
+  | 'merge'
   | 'file-editor'
-  | 'projects'
-  | 'tokens'
-  | 'instances'
+  | 'repos'
+  | 'credentials'
   | 'logs'
 
-export interface UserDto {
-  id: number
-  username: string
-  name: string
+export interface GitRefsResult {
+  defaultBranch: string | null
+  branches: RefItem[]
+  tags: RefItem[]
 }
 
-export interface ProjectDto {
-  id: number
-  name: string
-  path_with_namespace: string
-  default_branch: string | null
-  visibility: string
-  archived: boolean
-  web_url: string
+export interface HydrateRefsRequest {
+  branches: RefItem[]
+  tags: RefItem[]
 }
 
-export interface CommitDto {
-  id: string
-  short_id: string
-  title?: string
-  author_name?: string
-  authored_date?: string
-  committed_date?: string
-  created_at?: string
+export interface HydratedRef {
+  type: 'branch' | 'tag'
+  name: string
+  commit: CommitMeta
 }
 
-export interface BranchDto {
-  name: string
-  default: boolean
-  protected: boolean
-  merged?: boolean
-  commit: CommitDto | null
-}
-
-export interface TagDto {
-  name: string
-  message: string | null
-  protected: boolean
-  commit: CommitDto | null
+export interface HydrateRefsResult {
+  items: HydratedRef[]
 }
 
 export interface RepositoryTreeItem {
@@ -120,26 +120,6 @@ export interface RepositoryTreeItem {
 export interface RepositoryTreeResult {
   items: RepositoryTreeItem[]
   truncated: boolean
-}
-
-export interface MergeRequestDto {
-  id: number
-  iid: number
-  title: string
-  state: string
-  source_branch: string
-  target_branch: string
-  web_url: string
-  detailed_merge_status?: string
-  merge_status?: string
-}
-
-export interface MergeResultDto {
-  merged: boolean
-  autoClosed: boolean
-  message: string
-  state: string
-  webUrl: string
 }
 
 export interface DownloadResultDto {
@@ -163,14 +143,15 @@ export interface BatchDeleteResultDto {
   failures: Array<{ name: string; reason: string }>
 }
 
-export interface SyncOptions {
-  minAccessLevel30: boolean
-  excludeArchived: boolean
+export interface MergeBranchResult {
+  merged: boolean
+  message: string
+  sourceBranch: string
+  targetBranch: string
 }
 
 export interface ImportResultDto {
-  addedInstances: number
-  addedProjects: number
+  addedRepos: number
   skipped: number
 }
 
@@ -179,11 +160,11 @@ export interface ExportResultDto {
   filePath?: string
 }
 
-export interface MergeRequestPayload {
-  source_branch: string
-  target_branch: string
-  title: string
-  description: string
+export interface ProgressEvent {
+  taskId: string
+  phase: string
+  loaded: number
+  total?: number
 }
 
 export type ApiResult<T> =
@@ -197,114 +178,145 @@ export interface AppApi {
     export(): Promise<ApiResult<ExportResultDto>>
     import(): Promise<ApiResult<ImportResultDto>>
   }
+  cache: {
+    clearCommits(): Promise<void>
+  }
   logs: {
     list(): Promise<OperationLogEntry[]>
     clear(): Promise<void>
   }
   system: {
     selectDirectory(): Promise<string | null>
+    selectFile(): Promise<string | null>
     openExternal(url: string): Promise<void>
   }
-  gitlab: {
-    testInstance(instance: GitLabInstance): Promise<ApiResult<{ status: number }>>
-    verifyToken(instance: GitLabInstance, token: string): Promise<ApiResult<UserDto>>
-    getProject(
-      instance: GitLabInstance,
-      token: string,
-      projectRef: string
-    ): Promise<ApiResult<ProjectDto>>
-    syncProjects(
-      instance: GitLabInstance,
-      token: string,
-      options: SyncOptions
-    ): Promise<ApiResult<ProjectDto[]>>
-    searchProjects(
-      instance: GitLabInstance,
-      token: string,
-      keyword: string
-    ): Promise<ApiResult<ProjectDto[]>>
-    downloadArchive(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
-      ref: string,
-      targetDir: string
-    ): Promise<ApiResult<DownloadResultDto>>
-    listBranches(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry
-    ): Promise<ApiResult<BranchDto[]>>
-    createBranch(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+  git: {
+    onProgress(callback: (event: ProgressEvent) => void): () => void
+    cancelTask(taskId: string): Promise<void>
+    diagnoseConnection(
+      repoUrl: string,
+      credential: GitCredential,
+      server: ServerConfig
+    ): Promise<ApiResult<DiagnosticResult>>
+    listRefs(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig
+    ): Promise<ApiResult<GitRefsResult>>
+    hydrateRefTimes(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      request: HydrateRefsRequest,
+      taskId: string
+    ): Promise<ApiResult<HydrateRefsResult>>
+    listBranchCommits(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
       branch: string,
-      ref: string
-    ): Promise<ApiResult<BranchDto>>
+      depth: number,
+      taskId: string
+    ): Promise<ApiResult<CommitMeta[]>>
+    createBranch(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      branch: string,
+      sourceRef: string
+    ): Promise<ApiResult<RefItem>>
     deleteBranch(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
       branch: string
     ): Promise<ApiResult<null>>
-    listTags(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry
-    ): Promise<ApiResult<TagDto[]>>
-    listTree(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
-      ref: string
-    ): Promise<ApiResult<RepositoryTreeResult>>
     createTag(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
       tagName: string,
-      ref: string
-    ): Promise<ApiResult<TagDto>>
+      sourceRef: string
+    ): Promise<ApiResult<RefItem>>
     deleteTag(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
       tagName: string
     ): Promise<ApiResult<null>>
     batchDeleteTags(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
       names: string[]
     ): Promise<ApiResult<BatchDeleteResultDto>>
-    createMergeRequest(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
-      payload: MergeRequestPayload
-    ): Promise<ApiResult<MergeRequestDto>>
-    mergeWithAutoClose(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
-      iid: number
-    ): Promise<ApiResult<MergeResultDto>>
-    getFile(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
-      filePath: string,
-      ref: string
+    downloadSnapshot(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
+      targetDir: string,
+      taskId: string
+    ): Promise<ApiResult<DownloadResultDto>>
+    prepareEditorWorkspace(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
+      forceRefresh: boolean,
+      taskId: string
+    ): Promise<ApiResult<RepositoryTreeResult>>
+    readEditorFile(
+      repo: GitRepo,
+      ref: string,
+      filePath: string
     ): Promise<ApiResult<FileContentDto>>
-    updateFile(
-      instance: GitLabInstance,
-      token: string,
-      project: ProjectEntry,
+    updateEditorFile(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
       filePath: string,
-      branch: string,
       content: string,
-      commitMessage: string
+      commitMessage: string,
+      taskId: string
     ): Promise<ApiResult<CommitResultDto>>
+    createEditorFile(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
+      filePath: string,
+      content: string,
+      commitMessage: string,
+      taskId: string
+    ): Promise<ApiResult<CommitResultDto>>
+    deleteEditorFile(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
+      filePath: string,
+      commitMessage: string,
+      taskId: string
+    ): Promise<ApiResult<CommitResultDto>>
+    uploadReplaceEditorFile(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      ref: string,
+      targetFilePath: string,
+      localFilePath: string,
+      commitMessage: string,
+      taskId: string
+    ): Promise<ApiResult<CommitResultDto>>
+    mergeBranch(
+      repo: GitRepo,
+      credential: GitCredential,
+      server: ServerConfig,
+      sourceBranch: string,
+      targetBranch: string,
+      taskId: string
+    ): Promise<ApiResult<MergeBranchResult>>
   }
 }
