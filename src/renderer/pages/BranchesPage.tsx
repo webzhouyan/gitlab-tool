@@ -1,14 +1,14 @@
-﻿import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
+  ArrowDownWideNarrow,
+  ArrowUpWideNarrow,
   Copy,
   GitBranch,
   GitCommitHorizontal,
-  Loader2,
   Plus,
   RefreshCw,
   ShieldAlert,
-  Trash2,
-  X
+  Trash2
 } from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { PageHeader } from '@/components/PageHeader'
@@ -44,7 +44,7 @@ import {
   useIsReadonly
 } from '@/store/useAppStore'
 import type { RefItem } from '@shared/types'
-import { copyText, formatTime } from '@/lib/utils'
+import { copyText, sortRefs, type RefSortDirection } from '@/lib/utils'
 
 export function BranchesPage(): React.JSX.Element {
   const repo = useCurrentRepo()
@@ -55,20 +55,18 @@ export function BranchesPage(): React.JSX.Element {
   const defaultBranch = useAppStore((state) => state.defaultBranch)
   const refsLoading = useAppStore((state) => state.refsLoading)
   const refsError = useAppStore((state) => state.refsError)
-  const hydrateTaskId = useAppStore((state) => state.hydrateTaskId)
-  const hydrateProgress = useAppStore((state) => state.hydrateProgress)
   const refreshRefs = useAppStore((state) => state.refreshRefs)
-  const cancelHydration = useAppStore((state) => state.cancelHydration)
   const setPage = useAppStore((state) => state.setPage)
 
   const [query, setQuery] = useState('')
+  const [direction, setDirection] = useState<RefSortDirection>('desc')
   const [createOpen, setCreateOpen] = useState(false)
   const [form, setForm] = useState({ branch: '', ref: '' })
   const [creating, setCreating] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<RefItem | null>(null)
   const [protectedTarget, setProtectedTarget] = useState<RefItem | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const [commitsBranch, setCommitsBranch] = useState<string | null>(null)
+  const [commitsTarget, setCommitsTarget] = useState<RefItem | null>(null)
 
   useEffect(() => {
     if (repo && credential && branches.length === 0 && !refsLoading && !refsError) {
@@ -78,9 +76,11 @@ export function BranchesPage(): React.JSX.Element {
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    if (!keyword) return branches
-    return branches.filter((branch) => branch.name.toLowerCase().includes(keyword))
-  }, [branches, query])
+    const matched = keyword
+      ? branches.filter((branch) => branch.name.toLowerCase().includes(keyword))
+      : branches
+    return sortRefs(matched, direction, true)
+  }, [branches, query, direction])
 
   if (!repo) {
     return (
@@ -125,13 +125,7 @@ export function BranchesPage(): React.JSX.Element {
     if (!ref) return toast.error('请选择基于的分支或 Tag')
     setCreating(true)
     try {
-      const result = await window.api.git.createBranch(
-        repo,
-        credential,
-        server,
-        branch,
-        ref
-      )
+      const result = await window.api.git.createBranch(repo, credential, server, branch, ref)
       if (!result.ok) {
         toast.error(result.message)
         return
@@ -159,12 +153,7 @@ export function BranchesPage(): React.JSX.Element {
   const handleDelete = async (branch: RefItem): Promise<void> => {
     setDeleting(true)
     try {
-      const result = await window.api.git.deleteBranch(
-        repo,
-        credential,
-        server,
-        branch.name
-      )
+      const result = await window.api.git.deleteBranch(repo, credential, server, branch.name)
       if (!result.ok) {
         toast.error(
           result.statusCode === 403
@@ -182,17 +171,14 @@ export function BranchesPage(): React.JSX.Element {
     }
   }
 
-  const copyName = async (name: string): Promise<void> => {
-    if (await copyText(name)) toast.success('分支名已复制')
+  const copyValue = async (value: string, label: string): Promise<void> => {
+    if (await copyText(value)) toast.success(`${label}已复制`)
     else toast.error('复制失败')
   }
 
-  const hydrating = hydrateTaskId !== null
-  const hydrateText = hydrateProgress
-    ? `${hydrateProgress.phase} ${hydrateProgress.loaded}${
-        hydrateProgress.total ? `/${hydrateProgress.total}` : ''
-      }`
-    : '后台补全提交信息'
+  const toggleDirection = (): void => {
+    setDirection((previous) => (previous === 'desc' ? 'asc' : 'desc'))
+  }
 
   return (
     <div className="flex flex-1 flex-col">
@@ -201,13 +187,6 @@ export function BranchesPage(): React.JSX.Element {
         description={repo.repoUrl}
         actions={
           <>
-            {hydrating && (
-              <Button variant="ghost" size="sm" onClick={() => void cancelHydration()}>
-                <Loader2 className="animate-spin" />
-                {hydrateText}
-                <X className="ml-1 h-3 w-3" />
-              </Button>
-            )}
             <Button
               variant="outline"
               size="sm"
@@ -230,13 +209,23 @@ export function BranchesPage(): React.JSX.Element {
         }
       />
 
-      <div className="mb-3">
+      <div className="mb-3 flex items-center gap-2">
         <Input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜索分支名"
           className="h-8 max-w-xs"
         />
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8"
+          onClick={toggleDirection}
+          title={direction === 'desc' ? '当前：名称降序 Z→A' : '当前：名称升序 A→Z'}
+        >
+          {direction === 'desc' ? <ArrowDownWideNarrow /> : <ArrowUpWideNarrow />}
+          {direction === 'desc' ? '名称降序 Z→A' : '名称升序 A→Z'}
+        </Button>
       </div>
 
       {refsError && (
@@ -263,17 +252,13 @@ export function BranchesPage(): React.JSX.Element {
             <TableHeader>
               <TableRow>
                 <TableHead>分支名</TableHead>
-                <TableHead className="w-[110px]">最新提交</TableHead>
-                <TableHead className="w-[130px]">提交人</TableHead>
-                <TableHead className="w-[260px]">Commit 信息</TableHead>
-                <TableHead className="w-[160px]">提交时间</TableHead>
-                <TableHead className="w-[150px] text-right">操作</TableHead>
+                <TableHead className="w-[180px]">最新提交 Hash</TableHead>
+                <TableHead className="w-[170px] text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filtered.map((branch) => {
                 const defaultBadge = branch.isDefault || branch.name === defaultBranch
-                const firstLine = branch.commit?.message.split('\n')[0] ?? ''
                 return (
                   <ContextMenu key={branch.name}>
                     <ContextMenuTrigger asChild>
@@ -291,55 +276,31 @@ export function BranchesPage(): React.JSX.Element {
                           </span>
                         </TableCell>
                         <TableCell>
-                          {branch.commit ? (
-                            <button
-                              type="button"
-                              className="font-mono text-xs text-primary hover:underline"
-                              onClick={() => setCommitsBranch(branch.name)}
-                            >
-                              {branch.sha.slice(0, 8)}
-                            </button>
-                          ) : (
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {branch.sha.slice(0, 8)}
-                            </span>
-                          )}
-                        </TableCell>
-                        <TableCell className="truncate text-xs">
-                          {branch.commit?.author ?? '-'}
-                        </TableCell>
-                        <TableCell className="max-w-[260px]">
-                          {branch.commit ? (
-                            <button
-                              type="button"
-                              className="block w-full truncate text-left text-xs hover:text-primary"
-                              title={`${firstLine}\n（点击查看提交记录）`}
-                              onClick={() => setCommitsBranch(branch.name)}
-                            >
-                              {firstLine}
-                            </button>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {branch.commit ? formatTime(branch.commit.timestamp) : '-'}
+                          <button
+                            type="button"
+                            className="font-mono text-xs text-primary hover:underline"
+                            title={branch.sha}
+                            onClick={() => void copyValue(branch.sha, 'Commit Hash ')}
+                          >
+                            {branch.sha.slice(0, 7)}
+                          </button>
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-0.5">
                             <Button
-                              variant="ghost"
-                              size="icon"
-                              title="查看提交记录"
-                              onClick={() => setCommitsBranch(branch.name)}
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2 text-xs"
+                              onClick={() => setCommitsTarget(branch)}
                             >
                               <GitCommitHorizontal />
+                              查看提交
                             </Button>
                             <Button
                               variant="ghost"
                               size="icon"
                               title="复制分支名"
-                              onClick={() => void copyName(branch.name)}
+                              onClick={() => void copyValue(branch.name, '分支名')}
                             >
                               <Copy />
                             </Button>
@@ -347,9 +308,7 @@ export function BranchesPage(): React.JSX.Element {
                               variant="ghost"
                               size="icon"
                               title={
-                                readonly
-                                  ? '当前为只读凭据，请切换有写权限的凭据'
-                                  : '删除分支'
+                                readonly ? '当前为只读凭据，请切换有写权限的凭据' : '删除分支'
                               }
                               disabled={readonly}
                               className="text-destructive hover:bg-destructive/10"
@@ -362,11 +321,14 @@ export function BranchesPage(): React.JSX.Element {
                       </TableRow>
                     </ContextMenuTrigger>
                     <ContextMenuContent>
-                      <ContextMenuItem onSelect={() => setCommitsBranch(branch.name)}>
+                      <ContextMenuItem onSelect={() => setCommitsTarget(branch)}>
                         查看提交记录
                       </ContextMenuItem>
-                      <ContextMenuItem onSelect={() => void copyName(branch.name)}>
+                      <ContextMenuItem onSelect={() => void copyValue(branch.name, '分支名')}>
                         复制分支名
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => void copyValue(branch.sha, 'Commit Hash ')}>
+                        复制最新 Hash
                       </ContextMenuItem>
                       <ContextMenuSeparator />
                       <ContextMenuItem
@@ -443,14 +405,15 @@ export function BranchesPage(): React.JSX.Element {
         onConfirm={() => protectedTarget && void handleDelete(protectedTarget)}
       />
 
-      {commitsBranch && (
+      {commitsTarget && (
         <BranchCommitsDialog
-          open={commitsBranch !== null}
-          onOpenChange={(open) => !open && setCommitsBranch(null)}
+          open={commitsTarget !== null}
+          onOpenChange={(open) => !open && setCommitsTarget(null)}
           repo={repo}
           credential={credential}
           server={server}
-          branch={commitsBranch}
+          ref={commitsTarget.name}
+          sha={commitsTarget.sha}
         />
       )}
     </div>

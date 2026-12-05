@@ -40,7 +40,6 @@ export interface RefItem {
   sha: string
   isDefault?: boolean
   isProtectedLocal?: boolean
-  commit?: CommitMeta | null
 }
 
 export interface DiagnosticResult {
@@ -92,21 +91,6 @@ export interface GitRefsResult {
   defaultBranch: string | null
   branches: RefItem[]
   tags: RefItem[]
-}
-
-export interface HydrateRefsRequest {
-  branches: RefItem[]
-  tags: RefItem[]
-}
-
-export interface HydratedRef {
-  type: 'branch' | 'tag'
-  name: string
-  commit: CommitMeta
-}
-
-export interface HydrateRefsResult {
-  items: HydratedRef[]
 }
 
 export interface RepositoryTreeItem {
@@ -203,18 +187,12 @@ export interface AppApi {
       credential: GitCredential,
       server: ServerConfig
     ): Promise<ApiResult<GitRefsResult>>
-    hydrateRefTimes(
-      repo: GitRepo,
-      credential: GitCredential,
-      server: ServerConfig,
-      request: HydrateRefsRequest,
-      taskId: string
-    ): Promise<ApiResult<HydrateRefsResult>>
     listBranchCommits(
       repo: GitRepo,
       credential: GitCredential,
       server: ServerConfig,
-      branch: string,
+      ref: string,
+      sha: string,
       depth: number,
       taskId: string
     ): Promise<ApiResult<CommitMeta[]>>

@@ -29,6 +29,45 @@ export function getEditorDir(repoUrl: string, ref: string): string {
   return path.join(getWorkRoot(), editorDirName(repoUrl, ref))
 }
 
+export function getBareRepoDir(repoUrl: string): string {
+  const hash = createHash('sha1').update(repoUrl).digest('hex').slice(0, 12)
+  return path.join(getWorkRoot(), `bare-${hash}`)
+}
+
+const repoLocks = new Map<string, Promise<unknown>>()
+
+export async function withRepoLock<T>(repoUrl: string, run: () => Promise<T>): Promise<T> {
+  const key = repoUrl
+  const previous = repoLocks.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(run)
+  repoLocks.set(key, next)
+  try {
+    return await next
+  } finally {
+    if (repoLocks.get(key) === next) repoLocks.delete(key)
+  }
+}
+
+export async function removeBareRepo(repoUrl: string): Promise<void> {
+  await fsp.rm(getBareRepoDir(repoUrl), { recursive: true, force: true }).catch(() => undefined)
+}
+
+export async function clearBareRepos(): Promise<void> {
+  const root = getWorkRoot()
+  try {
+    const entries = await fsp.readdir(root, { withFileTypes: true })
+    await Promise.all(
+      entries
+        .filter((entry) => entry.name.startsWith('bare-'))
+        .map((entry) =>
+          fsp.rm(path.join(root, entry.name), { recursive: true, force: true }).catch(() => undefined)
+        )
+    )
+  } catch {
+    /* 目录不存在时无需清理 */
+  }
+}
+
 export function editorDirExists(repoUrl: string, ref: string): boolean {
   return fs.existsSync(getEditorDir(repoUrl, ref))
 }

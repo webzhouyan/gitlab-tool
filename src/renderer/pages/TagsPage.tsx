@@ -1,9 +1,19 @@
 import { useMemo, useState } from 'react'
-import { Copy, Loader2, Plus, RefreshCw, Tag, Trash2, X } from 'lucide-react'
+import {
+  ArrowDownWideNarrow,
+  ArrowUpWideNarrow,
+  Copy,
+  GitCommitHorizontal,
+  Plus,
+  RefreshCw,
+  Tag,
+  Trash2
+} from 'lucide-react'
 import { toast } from '@/lib/toast'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { BranchCombobox } from '@/components/BranchCombobox'
+import { BranchCommitsDialog } from '@/components/BranchCommitsDialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   Dialog,
@@ -32,7 +42,7 @@ import {
   useIsReadonly
 } from '@/store/useAppStore'
 import type { BatchDeleteResultDto, RefItem } from '@shared/types'
-import { copyText, formatTime } from '@/lib/utils'
+import { copyText, sortRefs, type RefSortDirection } from '@/lib/utils'
 
 export function TagsPage(): React.JSX.Element {
   const repo = useCurrentRepo()
@@ -44,13 +54,11 @@ export function TagsPage(): React.JSX.Element {
   const branches = useAppStore((state) => state.branches)
   const refsLoading = useAppStore((state) => state.refsLoading)
   const refsError = useAppStore((state) => state.refsError)
-  const hydrateTaskId = useAppStore((state) => state.hydrateTaskId)
-  const hydrateProgress = useAppStore((state) => state.hydrateProgress)
   const refreshRefs = useAppStore((state) => state.refreshRefs)
-  const cancelHydration = useAppStore((state) => state.cancelHydration)
   const setPage = useAppStore((state) => state.setPage)
 
   const [query, setQuery] = useState('')
+  const [direction, setDirection] = useState<RefSortDirection>('desc')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [createOpen, setCreateOpen] = useState(false)
   const [form, setForm] = useState({ tagName: '', ref: '' })
@@ -60,12 +68,13 @@ export function TagsPage(): React.JSX.Element {
   const [batchOpen, setBatchOpen] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
   const [batchResult, setBatchResult] = useState<BatchDeleteResultDto | null>(null)
+  const [commitsTarget, setCommitsTarget] = useState<RefItem | null>(null)
 
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase()
-    if (!keyword) return tags
-    return tags.filter((tag) => tag.name.toLowerCase().includes(keyword))
-  }, [tags, query])
+    const matched = keyword ? tags.filter((tag) => tag.name.toLowerCase().includes(keyword)) : tags
+    return sortRefs(matched, direction)
+  }, [tags, query, direction])
 
   if (!repo) {
     return (
@@ -183,17 +192,14 @@ export function TagsPage(): React.JSX.Element {
     }
   }
 
-  const copyName = async (name: string): Promise<void> => {
-    if (await copyText(name)) toast.success('Tag 名已复制')
+  const copyValue = async (value: string, label: string): Promise<void> => {
+    if (await copyText(value)) toast.success(`${label}已复制`)
     else toast.error('复制失败')
   }
 
-  const hydrating = hydrateTaskId !== null
-  const hydrateText = hydrateProgress
-    ? `${hydrateProgress.phase} ${hydrateProgress.loaded}${
-        hydrateProgress.total ? `/${hydrateProgress.total}` : ''
-      }`
-    : '后台补全提交信息'
+  const toggleDirection = (): void => {
+    setDirection((previous) => (previous === 'desc' ? 'asc' : 'desc'))
+  }
 
   return (
     <div className="flex flex-1 flex-col">
@@ -202,13 +208,6 @@ export function TagsPage(): React.JSX.Element {
         description={repo.repoUrl}
         actions={
           <>
-            {hydrating && (
-              <Button variant="ghost" size="sm" onClick={() => void cancelHydration()}>
-                <Loader2 className="animate-spin" />
-                {hydrateText}
-                <X className="ml-1 h-3 w-3" />
-              </Button>
-            )}
             <Button
               variant="outline"
               size="sm"
@@ -231,13 +230,23 @@ export function TagsPage(): React.JSX.Element {
         }
       />
 
-      <div className="mb-3">
+      <div className="mb-3 flex items-center gap-2">
         <Input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜索 Tag 名"
           className="h-8 max-w-xs"
         />
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8"
+          onClick={toggleDirection}
+          title={direction === 'desc' ? '当前：名称降序 Z→A' : '当前：名称升序 A→Z'}
+        >
+          {direction === 'desc' ? <ArrowDownWideNarrow /> : <ArrowUpWideNarrow />}
+          {direction === 'desc' ? '名称降序 Z→A' : '名称升序 A→Z'}
+        </Button>
       </div>
 
       {selected.size > 0 && (
@@ -291,90 +300,86 @@ export function TagsPage(): React.JSX.Element {
                   />
                 </TableHead>
                 <TableHead>Tag 名</TableHead>
-                <TableHead className="w-[110px]">指向提交</TableHead>
-                <TableHead className="w-[130px]">提交人</TableHead>
-                <TableHead className="w-[240px]">Commit 信息</TableHead>
-                <TableHead className="w-[160px]">提交时间</TableHead>
-                <TableHead className="w-[100px] text-right">操作</TableHead>
+                <TableHead className="w-[180px]">最新提交 Hash</TableHead>
+                <TableHead className="w-[170px] text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((tag) => {
-                const firstLine = tag.commit?.message.split('\n')[0] ?? ''
-                return (
-                  <ContextMenu key={tag.name}>
-                    <ContextMenuTrigger asChild>
-                      <TableRow data-state={selected.has(tag.name) ? 'selected' : undefined}>
-                        <TableCell>
-                          <Checkbox
-                            checked={selected.has(tag.name)}
-                            onCheckedChange={(checked) => toggleOne(tag.name, checked === true)}
-                          />
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{tag.name}</TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {tag.sha.slice(0, 8)}
-                        </TableCell>
-                        <TableCell className="truncate text-xs">
-                          {tag.commit?.author ?? '-'}
-                        </TableCell>
-                        <TableCell className="max-w-[240px]">
-                          {tag.commit ? (
-                            <span
-                              className="block truncate text-xs"
-                              title={tag.commit.message}
-                            >
-                              {firstLine}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {tag.commit ? formatTime(tag.commit.timestamp) : '-'}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              title="复制 Tag 名"
-                              onClick={() => void copyName(tag.name)}
-                            >
-                              <Copy />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              title={
-                                readonly ? '当前为只读凭据，请切换有写权限的凭据' : '删除 Tag'
-                              }
-                              disabled={readonly}
-                              className="text-destructive hover:bg-destructive/10"
-                              onClick={() => setDeleteTarget(tag)}
-                            >
-                              <Trash2 />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent>
-                      <ContextMenuItem onSelect={() => void copyName(tag.name)}>
-                        复制 Tag 名
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        disabled={readonly}
-                        className="text-destructive focus:text-destructive"
-                        onSelect={() => setDeleteTarget(tag)}
-                      >
-                        删除 Tag
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
-                )
-              })}
+              {filtered.map((tag) => (
+                <ContextMenu key={tag.name}>
+                  <ContextMenuTrigger asChild>
+                    <TableRow data-state={selected.has(tag.name) ? 'selected' : undefined}>
+                      <TableCell>
+                        <Checkbox
+                          checked={selected.has(tag.name)}
+                          onCheckedChange={(checked) => toggleOne(tag.name, checked === true)}
+                        />
+                      </TableCell>
+                      <TableCell className="font-mono text-xs">{tag.name}</TableCell>
+                      <TableCell>
+                        <button
+                          type="button"
+                          className="font-mono text-xs text-primary hover:underline"
+                          title={tag.sha}
+                          onClick={() => void copyValue(tag.sha, 'Commit Hash ')}
+                        >
+                          {tag.sha.slice(0, 7)}
+                        </button>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-0.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => setCommitsTarget(tag)}
+                          >
+                            <GitCommitHorizontal />
+                            查看提交
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title="复制 Tag 名"
+                            onClick={() => void copyValue(tag.name, 'Tag 名')}
+                          >
+                            <Copy />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title={readonly ? '当前为只读凭据，请切换有写权限的凭据' : '删除 Tag'}
+                            disabled={readonly}
+                            className="text-destructive hover:bg-destructive/10"
+                            onClick={() => setDeleteTarget(tag)}
+                          >
+                            <Trash2 />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem onSelect={() => setCommitsTarget(tag)}>
+                      查看提交记录
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => void copyValue(tag.name, 'Tag 名')}>
+                      复制 Tag 名
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => void copyValue(tag.sha, 'Commit Hash ')}>
+                      复制最新 Hash
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      disabled={readonly}
+                      className="text-destructive focus:text-destructive"
+                      onSelect={() => setDeleteTarget(tag)}
+                    >
+                      删除 Tag
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
+              ))}
             </TableBody>
           </Table>
         </div>
@@ -401,7 +406,7 @@ export function TagsPage(): React.JSX.Element {
               <BranchCombobox
                 value={form.ref}
                 onChange={(value) => setForm({ ...form, ref: value })}
-                placeholder="选择或输入分支 / 提交"
+                placeholder="选择或输入分支"
               />
             </div>
           </div>
@@ -461,6 +466,18 @@ export function TagsPage(): React.JSX.Element {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {commitsTarget && (
+        <BranchCommitsDialog
+          open={commitsTarget !== null}
+          onOpenChange={(open) => !open && setCommitsTarget(null)}
+          repo={repo}
+          credential={credential}
+          server={server}
+          ref={commitsTarget.name}
+          sha={commitsTarget.sha}
+        />
+      )}
     </div>
   )
 }

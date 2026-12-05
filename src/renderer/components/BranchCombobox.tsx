@@ -3,7 +3,7 @@ import { Check, ChevronDown, GitBranch, Search } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useAppStore } from '@/store/useAppStore'
-import { cn } from '@/lib/utils'
+import { cn, sortRefs } from '@/lib/utils'
 
 interface BranchComboboxProps {
   value: string
@@ -29,11 +29,13 @@ export function BranchCombobox({
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
+  const sorted = useMemo(() => sortRefs(branches, 'desc', true), [branches])
+
   const filtered = useMemo(() => {
     const kw = keyword.trim().toLowerCase()
-    if (!kw) return branches
-    return branches.filter((branch) => branch.name.toLowerCase().includes(kw))
-  }, [branches, keyword])
+    if (!kw) return sorted
+    return sorted.filter((branch) => branch.name.toLowerCase().includes(kw))
+  }, [sorted, keyword])
 
   useEffect(() => {
     if (!open) return
@@ -136,7 +138,7 @@ export function BranchCombobox({
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-mono text-xs">{branch.name}</span>
                 <span className="block truncate text-[11px] text-muted-foreground">
-                  {branch.isDefault ? '默认分支' : branch.sha.slice(0, 8)}
+                  {branch.isDefault ? '默认分支' : branch.sha.slice(0, 7)}
                 </span>
               </span>
               {branch.name === value && <Check className="h-3.5 w-3.5 text-primary" />}

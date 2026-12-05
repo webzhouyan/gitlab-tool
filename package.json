@@ -1,6 +1,6 @@
 {
   "name": "gitlab-tool",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "基于原生 Git 协议的本地仓库管理工具（内网仓库管理与轻量编辑）",
   "main": "./out/main/index.js",
   "author": "Git Tool",

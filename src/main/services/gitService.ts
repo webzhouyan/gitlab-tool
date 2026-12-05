@@ -12,8 +12,6 @@ import type {
   GitCredential,
   GitRefsResult,
   GitRepo,
-  HydrateRefsRequest,
-  HydrateRefsResult,
   MergeBranchResult,
   RefItem,
   RepositoryTreeItem,
@@ -21,19 +19,21 @@ import type {
   ServerConfig
 } from '../../shared/types'
 import { createGitHttpClient, diagnoseConnection as diagnoseHttp, GitHttpError } from './gitHttpAdapter'
-import { getCachedCommits, putCommits } from './commitCacheService'
+import { getCachedCommitLog, putCommitLog } from './commitCacheService'
 import {
   ensureEditorDir,
+  getBareRepoDir,
   getEditorDir,
+  removeBareRepo,
   removeEditorDir,
+  withRepoLock,
   withTempWorkdir
 } from './workdirManager'
-import { emitProgress, translatePhase } from './progressService'
+import { clearProgress, emitProgress, translatePhase } from './progressService'
 
 const MAX_FILE_SIZE = 1024 * 1024
 const MAX_UPLOAD_SIZE = 5 * 1024 * 1024
 const MAX_TREE_ITEMS = 5000
-const HYDRATE_CONCURRENCY = 2
 // 删除远程 ref 时本地仓库为空，isomorphic-git 仍要求 ref 可解析，用全零 OID 占位
 const DELETE_REF_PLACEHOLDER = '0000000000000000000000000000000000000000'
 
@@ -65,6 +65,7 @@ async function withTask<T>(
     return await run(ctx)
   } finally {
     controllers.delete(id)
+    clearProgress(id)
   }
 }
 
@@ -135,17 +136,6 @@ export function matchesBranchPattern(name: string, patterns: string[]): boolean 
   })
 }
 
-function sortRefs(items: RefItem[]): void {
-  items.sort((left, right) => {
-    const leftTime = left.commit?.timestamp
-    const rightTime = right.commit?.timestamp
-    if (leftTime !== undefined && rightTime !== undefined) return rightTime - leftTime
-    if (leftTime !== undefined) return -1
-    if (rightTime !== undefined) return 1
-    return left.name.localeCompare(right.name, undefined, { numeric: true })
-  })
-}
-
 function progressHandler(ctx: TaskContext): (event: { phase: string; loaded: number; total?: number }) => void {
   let lastLoaded = -1
   return (event) => {
@@ -176,19 +166,6 @@ async function shallowClone(
     noConfig: true,
     onProgress: ctx ? progressHandler(ctx) : undefined
   })
-}
-
-async function pushRef(
-  repo: GitRepo,
-  credential: GitCredential,
-  server: ServerConfig,
-  dir: string,
-  ref: string,
-  remoteRef: string,
-  ctx?: TaskContext
-): Promise<void> {
-  const http = createGitHttpClient(credential, server, ctx?.signal)
-  await git.push({ fs, http, dir, url: repo.repoUrl, ref, remoteRef })
 }
 
 async function listServerRefItems(
@@ -222,23 +199,16 @@ async function listServerRefItems(
     branchNames.find((item) => item.name === 'master')?.name ??
     null
 
-  const cached = getCachedCommits([...branchNames, ...tagItems].map((item) => item.sha))
-
   const branches: RefItem[] = branchNames.map((item) => ({
     name: item.name,
     sha: item.sha,
     isDefault: item.name === fallback,
-    isProtectedLocal: matchesBranchPattern(item.name, server.protectedBranchPatterns),
-    commit: cached[item.sha] ?? null
+    isProtectedLocal: matchesBranchPattern(item.name, server.protectedBranchPatterns)
   }))
   const tags: RefItem[] = tagItems.map((item) => ({
     name: item.name,
-    sha: item.sha,
-    commit: cached[item.sha] ?? null
+    sha: item.sha
   }))
-
-  sortRefs(branches)
-  sortRefs(tags)
 
   return { defaultBranch: fallback, branches, tags }
 }
@@ -255,122 +225,105 @@ export async function listRefs(
   }
 }
 
-async function runWithConcurrency<T>(
-  items: T[],
-  limit: number,
-  run: (item: T) => Promise<void>
-): Promise<void> {
-  let cursor = 0
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor
-      cursor += 1
-      await run(items[index])
-    }
-  })
-  await Promise.all(workers)
+async function ensureBareRepo(repoUrl: string): Promise<string> {
+  const gitdir = getBareRepoDir(repoUrl)
+  await fsp.mkdir(gitdir, { recursive: true })
+  if (!fs.existsSync(path.join(gitdir, 'config'))) {
+    await git.init({ fs, gitdir, bare: true, noHooks: true })
+  }
+  return gitdir
 }
 
-async function readLatestCommit(
-  dir: string,
-  refSha: string,
-  isTag: boolean
-): Promise<CommitMeta> {
-  if (isTag) {
-    try {
-      const result = await git.readTag({ fs, dir, oid: refSha })
-      return {
-        sha: refSha,
-        timestamp: result.tag.tagger.timestamp * 1000,
-        author: result.tag.tagger.name,
-        email: result.tag.tagger.email,
-        message: result.tag.message
-      }
-    } catch {
-      /* 轻量 Tag 无 tag 对象，回退到提交信息 */
-    }
-  }
-  const [entry] = await git.log({ fs, dir, depth: 1 })
-  if (!entry) throw new Error('未找到提交记录')
-  return {
-    sha: refSha,
-    timestamp: entry.commit.committer.timestamp * 1000,
-    author: entry.commit.author.name,
-    email: entry.commit.author.email,
-    message: entry.commit.message
-  }
+function isRepoCorruption(error: unknown): boolean {
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error)
+  return /corrupt|bad object|invalid object|not a git repository|object.*(missing|not found|empty)|ENOENT.*objects/i.test(
+    text
+  )
 }
 
-export async function hydrateRefTimes(
+async function resolveRemoteRefSha(
   repo: GitRepo,
   credential: GitCredential,
   server: ServerConfig,
-  request: HydrateRefsRequest,
-  taskId: string
-): Promise<HydrateRefsResult> {
-  validateRepository(repo)
-  const targets: Array<{ type: 'branch' | 'tag'; name: string; sha: string }> = [
-    ...request.branches.map((item) => ({ ...item, type: 'branch' as const })),
-    ...request.tags.map((item) => ({ ...item, type: 'tag' as const }))
-  ]
-  if (targets.length === 0) return { items: [] }
-
-  return withTask(taskId, async (ctx) => {
-    const results: HydrateRefsResult['items'] = []
-    let done = 0
-    ctx.progress('补全引用信息', 0, targets.length)
-
-    await runWithConcurrency(targets, HYDRATE_CONCURRENCY, async (target) => {
-      if (ctx.signal.aborted) return
-      try {
-        const meta = await withTempWorkdir(async (dir) => {
-          await shallowClone(repo, credential, server, dir, target.name, ctx)
-          return readLatestCommit(dir, target.sha, target.type === 'tag')
-        })
-        putCommits([meta])
-        results.push({ type: target.type, name: target.name, commit: meta })
-      } catch (error) {
-        if (ctx.signal.aborted) return
-        // 单个 Ref 补全失败不阻断其余任务
-      } finally {
-        done += 1
-        ctx.progress('补全引用信息', done, targets.length)
-      }
-    })
-
-    return { items: results }
-  })
+  sourceRef: string
+): Promise<string> {
+  if (/^[0-9a-f]{40}$/i.test(sourceRef)) return sourceRef
+  const http = createGitHttpClient(credential, server)
+  const refs = await git.listServerRefs({ http, url: repo.repoUrl, symrefs: true })
+  const candidates = [`refs/heads/${sourceRef}`, `refs/tags/${sourceRef}`, sourceRef]
+  const found = refs.find((item) => candidates.includes(item.ref))
+  if (!found) throw new Error(`未找到 Ref：${sourceRef}`)
+  return found.oid
 }
 
 export async function listBranchCommits(
   repo: GitRepo,
   credential: GitCredential,
   server: ServerConfig,
-  branch: string,
+  ref: string,
+  sha: string,
   depth: number,
   taskId: string
 ): Promise<CommitMeta[]> {
   validateRepository(repo)
-  const target = branch.trim()
-  if (!target) throw new Error('请选择分支')
+  const target = ref.trim()
+  if (!target) throw new Error('请选择分支或 Tag')
   const limit = Math.min(Math.max(depth || 10, 1), 100)
+  const latestSha = sha.trim()
+
+  if (latestSha) {
+    const cached = getCachedCommitLog(repo.repoUrl, latestSha, limit)
+    if (cached) return cached
+  }
 
   return withTask(taskId, async (ctx) => {
-    try {
-      return await withTempWorkdir(async (dir) => {
-        await shallowClone(repo, credential, server, dir, target, ctx, limit)
-        const entries = await git.log({ fs, dir, depth: limit })
-        return entries.map((entry) => ({
+    return withRepoLock(repo.repoUrl, async () => {
+      const gitdir = await ensureBareRepo(repo.repoUrl)
+      try {
+        const http = createGitHttpClient(credential, server, ctx.signal)
+        ctx.progress('拉取提交记录', 0)
+        const fetched = await git.fetch({
+          fs,
+          http,
+          gitdir,
+          url: repo.repoUrl,
+          ref: target,
+          depth: limit,
+          singleBranch: true,
+          tags: false,
+          onProgress: progressHandler(ctx)
+        })
+
+        let commitOid = latestSha || fetched.fetchHead || ''
+        if (commitOid) {
+          try {
+            const tag = await git.readTag({ fs, gitdir, oid: commitOid })
+            commitOid = tag.tag.object
+          } catch {
+            /* 分支或轻量 Tag，sha 即提交对象 */
+          }
+        }
+
+        if (!commitOid) throw new Error('未获取到目标 Ref 的提交对象')
+        const entries = await git.log({ fs, gitdir, ref: commitOid, depth: limit })
+        const commits = entries.map((entry) => ({
           sha: entry.oid,
           timestamp: entry.commit.committer.timestamp * 1000,
           author: entry.commit.author.name,
           email: entry.commit.author.email,
           message: entry.commit.message
         }))
-      })
-    } catch (error) {
-      throw toUserError(error, '读取提交记录')
-    }
+
+        putCommitLog(repo.repoUrl, latestSha || commitOid, commits, limit)
+        return commits
+      } catch (error) {
+        if (isRepoCorruption(error)) {
+          await removeBareRepo(repo.repoUrl)
+          throw new Error('共享裸库缓存已损坏，已自动清理，请重试')
+        }
+        throw toUserError(error, '读取提交记录')
+      }
+    })
   })
 }
 
@@ -388,18 +341,31 @@ export async function createBranch(
   if (!branchName) throw new Error('请填写新分支名')
   if (!source) throw new Error('请选择基于的分支或 Tag')
 
-  return withTempWorkdir(async (dir) => {
+  return withRepoLock(repo.repoUrl, async () => {
     try {
-      await shallowClone(repo, credential, server, dir, source)
-      await git.branch({ fs, dir, ref: branchName, checkout: false })
-      const sha = await git.resolveRef({ fs, dir, ref: branchName })
-      await pushRef(repo, credential, server, dir, branchName, `refs/heads/${branchName}`)
+      const sha = await resolveRemoteRefSha(repo, credential, server, source)
+      const gitdir = await ensureBareRepo(repo.repoUrl)
+      await git.writeRef({
+        fs,
+        gitdir,
+        ref: `refs/heads/${branchName}`,
+        value: sha,
+        force: true
+      })
+      const http = createGitHttpClient(credential, server)
+      await git.push({
+        fs,
+        http,
+        gitdir,
+        url: repo.repoUrl,
+        ref: branchName,
+        remoteRef: `refs/heads/${branchName}`
+      })
       return {
         name: branchName,
         sha,
         isDefault: false,
-        isProtectedLocal: matchesBranchPattern(branchName, server.protectedBranchPatterns),
-        commit: null
+        isProtectedLocal: matchesBranchPattern(branchName, server.protectedBranchPatterns)
       }
     } catch (error) {
       throw toUserError(error, '创建分支')
@@ -459,13 +425,27 @@ export async function createTag(
   if (!name) throw new Error('请填写 Tag 名')
   if (!source) throw new Error('请选择目标 Ref')
 
-  return withTempWorkdir(async (dir) => {
+  return withRepoLock(repo.repoUrl, async () => {
     try {
-      await shallowClone(repo, credential, server, dir, source)
-      await git.tag({ fs, dir, ref: name })
-      const sha = await git.resolveRef({ fs, dir, ref: name })
-      await pushRef(repo, credential, server, dir, name, `refs/tags/${name}`)
-      return { name, sha, commit: null }
+      const sha = await resolveRemoteRefSha(repo, credential, server, source)
+      const gitdir = await ensureBareRepo(repo.repoUrl)
+      await git.writeRef({
+        fs,
+        gitdir,
+        ref: `refs/tags/${name}`,
+        value: sha,
+        force: true
+      })
+      const http = createGitHttpClient(credential, server)
+      await git.push({
+        fs,
+        http,
+        gitdir,
+        url: repo.repoUrl,
+        ref: name,
+        remoteRef: `refs/tags/${name}`
+      })
+      return { name, sha }
     } catch (error) {
       throw toUserError(error, '创建 Tag')
     }

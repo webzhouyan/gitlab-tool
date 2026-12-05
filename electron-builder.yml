@@ -3,6 +3,7 @@ productName: Git Tool
 directories:
   output: dist
   buildResources: build
+electronDist: node_modules/electron/dist
 files:
   - out/**/*
   - package.json

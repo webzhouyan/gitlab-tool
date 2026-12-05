@@ -14,6 +14,7 @@ import type {
   ServerConfig
 } from '../../shared/types'
 import { clearCommitCache } from '../services/commitCacheService'
+import { clearBareRepos } from '../services/workdirManager'
 import { loadConfig, normalizeImport, saveConfig } from '../services/configService'
 import { addLog, clearLogs, listLogs } from '../services/logService'
 import * as git from '../services/gitService'
@@ -157,6 +158,7 @@ export function registerHandlers(): void {
 
   ipcMain.handle('cache:clearCommits', async () => {
     clearCommitCache()
+    await clearBareRepos()
   })
 
   ipcMain.handle('logs:list', async () => listLogs())
@@ -204,28 +206,17 @@ export function registerHandlers(): void {
     )
   )
   ipcMain.handle(
-    'git:hydrateRefTimes',
-    wrap(
-      async (
-        repo: GitRepo,
-        credential: GitCredential,
-        server: ServerConfig,
-        request: { branches: any[]; tags: any[] },
-        taskId: string
-      ) => git.hydrateRefTimes(repo, credential, server, request, taskId)
-    )
-  )
-  ipcMain.handle(
     'git:listBranchCommits',
     wrap(
       async (
         repo: GitRepo,
         credential: GitCredential,
         server: ServerConfig,
-        branch: string,
+        ref: string,
+        sha: string,
         depth: number,
         taskId: string
-      ) => git.listBranchCommits(repo, credential, server, branch, depth, taskId)
+      ) => git.listBranchCommits(repo, credential, server, ref, sha, depth, taskId)
     )
   )
   ipcMain.handle(

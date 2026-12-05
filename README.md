@@ -14,8 +14,8 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| 分支管理 | 读取远程分支秒级展示；后台低并发补全提交时间、提交人、Commit 信息并按从新到旧排序；新建 / 删除分支；查看提交记录（默认 10 条，可加载到 100 条）；本地保护分支二次确认 |
-| Tag 管理 | 读取远程 Tag 并后台补全提交信息；新建、单个删除、多选批量删除与失败明细汇总 |
+| 分支管理 | 读取远程分支 0 下载秒开，仅展示名称与最新 Hash；默认分支置顶，支持名称升序 / 降序切换；新建 / 删除分支；按需查看提交记录（共享裸库 fetch，默认 10 条、可加载到 100 条）；本地保护分支二次确认 |
+| Tag 管理 | 读取远程 Tag 0 下载秒开，支持名称升序 / 降序切换；新建、单个删除、多选批量删除与失败明细汇总；按需查看提交记录 |
 | 分支合并 | 原生 `merge + push` 替代合并请求；目标分支命中本地保护规则时需手动输入完整分支名确认；冲突或服务端拒绝返回明确提示 |
 | 单文件编辑 | 复用本地工作区，切换文件毫秒级打开；左侧文件树 + CodeMirror 6 语法高亮；右键新建文件 / 上传替换 / 删除文件；提交前 Diff 预览（绿增红删、带行号）；未保存修改切换拦截 |
 | 仓库管理 | 新增 / 编辑仓库、批量导入 URL 清单（支持服务器地址补全相对路径）、星标置顶、代码快照下载（实时进度、可取消）、连接诊断、导入 / 导出脱敏配置 |
@@ -29,7 +29,7 @@
 - Electron 45 + electron-vite 6 + TypeScript 5.9
 - React 19 + Tailwind CSS 3 + Radix UI（shadcn/ui 风格组件）+ lucide-react
 - CodeMirror 6（`@uiw/react-codemirror` + 常用语言包，完全离线）
-- `isomorphic-git`：原生 Git 协议实现（clone / fetch / push / merge / log / listServerRefs）
+- `isomorphic-git`：原生 Git 协议实现（clone / fetch / push / merge / log / listServerRefs），「查看提交」使用单仓库共享裸库按需 fetch，不检出任何工作区文件
 - `undici`：HTTP 客户端，支持自签名 SSL 忽略、手动重定向与 `AbortSignal` 取消
 - `diff`：提交前文本对比预览
 - zustand 全局状态、sonner Toast
@@ -86,10 +86,10 @@ gitlab-tool/
 │   │   ├── services/
 │   │   │   ├── configService.ts            # config.json 原子读写、导入导出脱敏
 │   │   │   ├── logService.ts               # logs.json 读写与 500 条裁剪
-│   │   │   ├── commitCacheService.ts       # Commit 元数据缓存（按 SHA 持久化）
+│   │   │   ├── commitCacheService.ts       # 按 repoUrl::sha 缓存已拉取的提交记录
 │   │   │   ├── gitHttpAdapter.ts           # Basic 鉴权、重定向、SSL、诊断
 │   │   │   ├── gitService.ts               # 原生 Git 操作与文件编辑工作区
-│   │   │   ├── workdirManager.ts           # 临时目录复用与残留清理
+│   │   │   ├── workdirManager.ts           # 临时目录、共享裸库与仓库级互斥锁
 │   │   │   └── progressService.ts          # 任务进度推送
 │   │   └── ipc/
 │   │       └── registerHandlers.ts         # 所有 IPC 路由
@@ -111,19 +111,20 @@ gitlab-tool/
 
 - `config.json`：服务器设置、凭据、仓库、当前凭据 / 仓库。写入采用临时文件 + rename 的原子方式；解析失败时备份为 `config.json.<timestamp>.bak`。
 - `logs.json`：操作日志，倒序保存，超过 500 条截断。
-- `commit-cache.json`：Commit 元数据缓存，用于分支 / Tag 快速按时间排序，可在「凭据与服务器」页手动清理。
+- `commit-cache.json`：按 `repoUrl::sha` 缓存已拉取的提交记录及深度，可用于「查看提交」秒开；可在「凭据与服务器」页手动清理。
 
 临时工作区：`%TEMP%\git-tool-work\`
 
 - 应用启动时自动清理上次异常退出的残留目录；正常退出时同步清理。
 - 单文件编辑按 `仓库地址 + 分支` 复用工作区，只有切换分支、切换仓库或点击刷新时才会重新浅克隆。
+- 「查看提交」使用按 `repoUrl` 哈希命名的共享裸库（`bare-*`），只 fetch 对象、不检出代码文件，同一仓库的多次查询共享对象包；「清理缓存」会同时删除 `commit-cache.json` 与全部 `bare-*` 目录。
 
 Token 为明文存储（产品需求），请自行控制机器访问权限，并优先通过 HTTPS 访问远程仓库。
 
 ## 使用提示
 
 1. 首次使用：在「凭据与服务器」添加凭据（含用户名、Token、Commit Author），在「仓库管理」新增或批量导入仓库，然后顶部选择当前凭据与当前仓库。
-2. 分支 / Tag 列表先秒出 `listServerRefs` 结果，再在后台低并发浅克隆补全提交时间与 Commit 信息，完成后自动按从新到旧重排；期间可在刷新按钮旁取消。
+2. 分支 / Tag 列表只读取远程引用，0 下载秒开；默认分支始终置顶，其余按名称降序排列，可切换为升序。点击「查看提交」才会按需在共享裸库中 fetch 最近提交，且同一 `仓库 + 最新 SHA` 的结果会命中缓存直接秒开。
 3. 删除命中本地保护规则的仓库分支、或向其执行合并时，需要手动输入完整分支名确认。保护规则支持 `*` 通配符，默认 `master, main, release/*`。
 4. 下载代码快照要求目标目录为空，浅克隆完成后会删除 `.git`，得到纯代码文件；失败或取消会自动清理半成品。
 5. 单文件编辑读取限制 1 MB，上传替换限制 5 MB；二进制文件（含 `\0`）会被拦截。

@@ -32,10 +32,8 @@ const api: AppApi = {
       ipcRenderer.invoke('git:diagnoseConnection', repoUrl, credential, server),
     listRefs: (repo, credential, server) =>
       ipcRenderer.invoke('git:listRefs', repo, credential, server),
-    hydrateRefTimes: (repo, credential, server, request, taskId) =>
-      ipcRenderer.invoke('git:hydrateRefTimes', repo, credential, server, request, taskId),
-    listBranchCommits: (repo, credential, server, branch, depth, taskId) =>
-      ipcRenderer.invoke('git:listBranchCommits', repo, credential, server, branch, depth, taskId),
+    listBranchCommits: (repo, credential, server, ref, sha, depth, taskId) =>
+      ipcRenderer.invoke('git:listBranchCommits', repo, credential, server, ref, sha, depth, taskId),
     createBranch: (repo, credential, server, branch, sourceRef) =>
       ipcRenderer.invoke('git:createBranch', repo, credential, server, branch, sourceRef),
     deleteBranch: (repo, credential, server, branch) =>
